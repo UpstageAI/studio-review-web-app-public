@@ -1,7 +1,7 @@
 "use client";
 
 // Review UI Kit Core 데모 화면. 고정 데이터와 지역 state 만으로 Core item 을 그린다(검수 모델·BFF 없음).
-// 이 파일은 v1 4 item(위치 바·문서 목록·값 위젯·구조 편집 + 문서 위치 대화 상자), 나머지는 `demo-<item>.tsx`
+// 이 파일은 v1 4 item(위치 바·문서 목록·값 위젯·구조 편집 + 문서 위치 대화 상자·페이지 공유 예), 나머지는 `demo-<item>.tsx`
 // (값 위젯의 문구·값 변환은 배열 표 데모도 쓰므로 `demo-value-widget.ts`).
 // 데모 전용 화면이라 문구는 번역하지 않고 영어 고정 문자열을 Core labels 로 넘긴다
 // (host 문구 하드코딩 금지 규칙의 예외).
@@ -48,8 +48,10 @@ import {
   LONG_TEXT,
   POSITION_MARKS,
   POSITION_PAGE_COUNT,
+  SHARED_STRUCTURE,
   groupBlock,
   groupBoundaries,
+  markShared,
   structureEdits,
   type DemoScalar,
   type StructureState,
@@ -86,6 +88,7 @@ export function DemoView() {
       <ValidateRulesDemo />
       <PageRangeEditorDemo />
       <StructureEditorDemo />
+      <SharedPagesDemo />
       <MovePagesDialogDemo />
       <ParseTableDemo />
       <InstructMarkdownDemo />
@@ -554,6 +557,117 @@ function StructureEditorDemo() {
         maxHeight="24rem"
         labels={{ ...pageGridLabels, region: "Page grid (read-only)" }}
         testId={`${TEST_ID}-page-grid-readonly`}
+      />
+    </Section>
+  );
+}
+
+// ── structure-editor: 페이지 공유 ─────────────────────────
+
+/** 다른 문서에도 넣기 문구. `onCopyPage` 와 함께 넘겨야 복사 메뉴·Alt(Option) 끌기가 켜진다. */
+const COPY_LABELS: Pick<
+  StructureEditorLabels,
+  "shared" | "copy" | "dropRejectedDuplicate"
+> = {
+  shared: "Another document has this page too.",
+  copy: {
+    toDocument: "Also add to document",
+    dragHint:
+      "Hold Alt (Option) while dragging to also add the page to another document.",
+    dropMove: "Move",
+    dropCopy: "Keep in both",
+  },
+  dropRejectedDuplicate: "That document already has this page.",
+};
+
+function SharedPagesDemo() {
+  const [structure, setStructure] = useState<StructureState>(SHARED_STRUCTURE);
+  const [selectedPage, setSelectedPage] =
+    useState<StructureSelectedPage | null>(null);
+  const [size, setSize] = useState<PageGridSize>("s");
+
+  const edit =
+    <A extends unknown[]>(
+      apply: (state: StructureState, ...args: A) => StructureState,
+    ) =>
+    (...args: A) =>
+      setStructure(state => apply(state, ...args));
+
+  const callbacks: StructureEditorCallbacks = {
+    onReorderPage: edit(structureEdits.reorderPage),
+    onMovePage: edit(structureEdits.movePage),
+    onCopyPage: edit(structureEdits.copyPage),
+    onSplit: edit(structureEdits.split),
+    onMergeInto: edit(structureEdits.mergeInto),
+    onReorderDocument: edit(structureEdits.reorderDocument),
+    onExcludePage: edit(structureEdits.excludePage),
+    onRestorePage: edit(structureEdits.restorePage),
+    onRestoreToNewDocument: edit(structureEdits.restoreToNewDocument),
+    onLabelChange: edit(structureEdits.labelChange),
+    onThumbnailClick: (documentId, pageKey) =>
+      setSelectedPage(documentId === null ? null : { documentId, pageKey }),
+  };
+
+  const shared = {
+    documents: markShared(structure.documents),
+    excluded: structure.excluded,
+    groupBoundariesAfter: groupBoundaries(structure.documents),
+    selectedPage,
+  };
+
+  return (
+    <Section
+      title="structure-editor — shared pages"
+      description="Documents split by Classify may hold the same page. Shared pages carry a neutral mark (not the error border). With onCopyPage and labels.copy, the page menu gets “Also add to document” and dragging with Alt (Option) held copies instead of moving; a document that already has the page rejects the drop. With exclusivePages the same callbacks and labels draw no copy menu and Alt is ignored (one page = one document). Excluding a shared page removes it from that document only."
+      testId={`${TEST_ID}-structure-shared-section`}
+    >
+      <h3 className="text-sm font-semibold">Filmstrip — copy enabled</h3>
+      <Filmstrip
+        {...shared}
+        {...callbacks}
+        labels={{
+          ...STRUCTURE_LABELS,
+          ...COPY_LABELS,
+          region: "Filmstrip (shared pages)",
+          movePageEarlier: "Move left",
+          movePageLater: "Move right",
+          splitAfter: page => `Split after p${page.page}`,
+          dragDocument: "Drag document",
+        }}
+        testId={`${TEST_ID}-filmstrip-shared`}
+      />
+      <h3 className="text-sm font-semibold">PageGrid — copy enabled</h3>
+      <PageGrid
+        {...shared}
+        {...callbacks}
+        size={size}
+        onSizeChange={setSize}
+        maxHeight="24rem"
+        labels={{
+          ...STRUCTURE_LABELS,
+          ...COPY_LABELS,
+          region: "Page grid (shared pages)",
+          splitBefore: page => `Split before p${page.page}`,
+          sizeToggle: SIZE_TOGGLE,
+        }}
+        testId={`${TEST_ID}-page-grid-shared`}
+      />
+      <h3 className="text-sm font-semibold">PageGrid — exclusivePages</h3>
+      <PageGrid
+        {...shared}
+        {...callbacks}
+        exclusivePages
+        size={size}
+        onSizeChange={setSize}
+        maxHeight="24rem"
+        labels={{
+          ...STRUCTURE_LABELS,
+          ...COPY_LABELS,
+          region: "Page grid (exclusive pages)",
+          splitBefore: page => `Split before p${page.page}`,
+          sizeToggle: SIZE_TOGGLE,
+        }}
+        testId={`${TEST_ID}-page-grid-exclusive`}
       />
     </Section>
   );

@@ -29,7 +29,7 @@ export function StructureBand() {
   const reasonText = useDropReasonText();
   const { state, dispatch, job, selected, docPages, issues } = useJobReview();
   const { files, session, selectedPageIndex, editError } = state;
-  const { stepId, editable, filmstrip } = useStructureActions();
+  const { stepId, editable, sharePages, filmstrip } = useStructureActions();
   const [positioning, setPositioning] = useState<{
     documentId: string;
     index: number;
@@ -103,8 +103,16 @@ export function StructureBand() {
       unplaced: t("unplaced"),
       missing: t("missing"),
       overlap: t("overlap"),
+      shared: t("shared"),
+      copy: {
+        toDocument: t("copyToDocument"),
+        dragHint: t("copyDragHint"),
+        dropMove: t("dropMove"),
+        dropCopy: t("dropCopy"),
+      },
       dropRejected: t("dropRejected"),
       dropRejectedLocked: t("dropRejectedLocked"),
+      dropRejectedDuplicate: t("dropRejectedDuplicate"),
       groupBoundary: t("groupBoundary"),
       documentExclusion: {
         exclude: t("excludeDocument"),
@@ -166,6 +174,7 @@ export function StructureBand() {
         groupBoundariesAfter={view.groupBoundariesAfter}
         selectedPage={selectedPage}
         disabled={!editable}
+        exclusivePages={!sharePages}
         neighborhood={neighborhood}
         labels={labels}
         labelMaxLength={DOCUMENT_LABEL_MAX_LENGTH}

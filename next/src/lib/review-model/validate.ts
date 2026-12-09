@@ -1,9 +1,11 @@
 import {
+  allowsSharedPages,
   canEditResult,
   documentsOf,
   findResult,
   layouts,
   results,
+  type LocatedDocument,
 } from "./layout";
 import { MAX_PAGE_NUMBER, pageKey, parsePageKey } from "./pages";
 import { isJsonObject, type JsonObject, type JsonValue } from "./json";
@@ -23,6 +25,7 @@ import type {
   PageRange,
   PageRef,
   ReviewDocument,
+  ReviewDocumentEntry,
   ReviewFile,
   ReviewJob,
   ValidationIssue,
@@ -103,10 +106,13 @@ function knownPages(file: ReviewFile): number | null {
 /**
  * 구조(`file_groups` + 문서 배치 보기) 검증. 서버 `validate_manifest` 와 같은 규칙:
  * 그룹마다 그 그룹의 `layout_step_id` 보기 안에서, 각 파일의 모든 페이지가 제외
- * 안 된 문서 하나에만 있거나 `excluded_pages`·제외 문서로 명시돼야 한다.
- * 한 문서가 같은 페이지를 두 번 고르거나 제외 안 된 두 문서가 같은 페이지를 가지면
- * `duplicate_review_page`, 제외 페이지가 문서 페이지와 겹치거나 두 번 제외되면
- * `page_overlap`. 제외 문서의 페이지는 다른 문서와 겹쳐도 된다.
+ * 안 된 문서에 있거나 `excluded_pages`·제외 문서로 명시돼야 한다.
+ * 한 문서가 같은 페이지를 두 번 고르거나, 페이지 공유가 허용되지 않는 그룹(`allowsSharedPages`)에서
+ * 제외 안 된 두 문서가 같은 페이지를 가지면 `duplicate_review_page`, 제외 페이지가 문서 페이지와
+ * 겹치거나 두 번 제외되면 `page_overlap`. 제외 문서의 페이지는 다른 문서와 겹쳐도 된다.
+ * 같은 Classify 보기의 두 문서가 페이지 집합까지 같으면 `identical_review_pages` — 단
+ * `options.baseJob`(열었을 때 또는 마지막 저장 때의 Job)에서도 같았던 쌍은 내지 않는다.
+ * `doc` 이 없으면 Step 종류를 모르므로 공유를 허용하지 않는다(엄격).
  * `num_pages` 가 없는 파일은 빠진 페이지를 판단하지 않고 `coverageUnknown`
  * 경고(job)로 알린다. 서버 schema 가 거부하는 빈 라벨·한도를 넘는 라벨·빈
  * `source_files`/`page_ranges` 는 `schema_violation`, 문서 배치 보기에 없는 제외 문서 id 는
@@ -117,6 +123,7 @@ function knownPages(file: ReviewFile): number | null {
 export function validateStructure(
   job: ReviewJob,
   doc?: ReviewDocument,
+  options: { baseJob?: ReviewJob } = {},
 ): ValidationIssue[] {
   const fileGroups = job.file_groups;
   if (!fileGroups) return [];
@@ -405,8 +412,10 @@ export function validateStructure(
         documentIds,
       };
     };
+    // Classify 로 나눈 문서끼리는 같은 페이지를 함께 가져도 된다(한 장에 여러 건이 든 경우).
+    const sharedAllowed = allowsSharedPages(doc, group);
     for (const [key, holders] of placed) {
-      if (holders.length > 1) {
+      if (holders.length > 1 && !sharedAllowed) {
         out.push(
           issue("duplicate_review_page", jobId, pageWhere(key, holders)),
         );
@@ -457,7 +466,114 @@ export function validateStructure(
       }
     }
   }
+  out.push(
+    ...identicalPageIssues(
+      job,
+      located,
+      documentPages,
+      excludedDocuments,
+      options.baseJob,
+    ),
+  );
   return sortIssues(job, out);
+}
+
+/** 페이지 집합의 서명(순서·반복 무시). */
+function pageSetSignature(pages: readonly PageRef[]): string {
+  return [...new Set(pages.map(pageKey))].sort().join("\u0001");
+}
+
+/**
+ * `identical_review_pages`: 같은 Classify 보기(`stepId !== null`)의 제외 안 된 두 문서가 페이지
+ * 집합까지 같으면 문서마다 하나씩(상대 문서 id 는 `detail.otherDocumentId`). 라벨은 보지 않고
+ * 빈 문서는 대상이 아니다. 같은 서명의 문서가 모두 `baseJob` 에서도 같은 보기·그룹·페이지 집합이었으면
+ * 내지 않는다 — 이미 저장된 구조는 서버도 받아 준다(예전 엔진이 만든 Job).
+ */
+function identicalPageIssues(
+  job: ReviewJob,
+  located: readonly LocatedDocument[],
+  documentPages: ReadonlyMap<string, PageRef[]>,
+  excludedDocuments: ReadonlySet<string>,
+  baseJob: ReviewJob | undefined,
+): ValidationIssue[] {
+  const buckets = new Map<string, LocatedDocument[]>();
+  for (const entry of located) {
+    const { stepId, document } = entry;
+    if (stepId === null || excludedDocuments.has(document.document_id)) {
+      continue;
+    }
+    const pages = documentPages.get(`${stepId}\u0000${document.document_id}`);
+    if (!pages || pages.length === 0) continue;
+    const key = `${stepId}\u0000${pageSetSignature(pages)}`;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(entry);
+    else buckets.set(key, [entry]);
+  }
+  const baseDocuments = new Map<string, string>();
+  if (baseJob) {
+    const baseExcluded = new Set(baseJob.file_groups?.excluded_documents ?? []);
+    const numPages = new Map<string, number | null>();
+    for (const group of baseJob.file_groups?.groups ?? []) {
+      for (const file of group.files) {
+        if (!numPages.has(file.file_ref)) {
+          numPages.set(file.file_ref, knownPages(file));
+        }
+      }
+    }
+    for (const { stepId, document } of documentsOf(baseJob)) {
+      if (stepId === null || baseExcluded.has(document.document_id)) continue;
+      const pages = sourcePages(document, numPages);
+      baseDocuments.set(
+        `${stepId}\u0000${document.document_id}`,
+        `${document.group_id}\u0000${pageSetSignature(pages)}`,
+      );
+    }
+  }
+  const out: ValidationIssue[] = [];
+  for (const [key, bucket] of buckets) {
+    if (bucket.length < 2) continue;
+    const signature = key.slice(key.indexOf("\u0000") + 1);
+    const kept = bucket.every(
+      ({ stepId, document }) =>
+        baseDocuments.get(`${stepId}\u0000${document.document_id}`) ===
+        `${document.group_id}\u0000${signature}`,
+    );
+    if (kept) continue;
+    for (const { stepId, document } of bucket) {
+      const other = bucket.find(
+        item => item.document.document_id !== document.document_id,
+      );
+      out.push(
+        issue(
+          "identical_review_pages",
+          job.id,
+          { kind: "document", stepId, documentId: document.document_id },
+          other ? { otherDocumentId: other.document.document_id } : undefined,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
+/** 문서가 고른 페이지(범위를 펼친 것). 잘못된 범위는 빼고 `num_pages` 를 아는 파일은 그 안으로 자른다. */
+function sourcePages(
+  document: ReviewDocumentEntry,
+  numPages: ReadonlyMap<string, number | null>,
+): PageRef[] {
+  const pages: PageRef[] = [];
+  for (const source of document.source_files) {
+    const known = numPages.get(source.file_ref) ?? null;
+    for (const range of source.page_ranges) {
+      if (!rangeIsValid(range)) continue;
+      const [first, last] = range;
+      const end = known === null ? last : Math.min(last, known);
+      for (let page = first; page <= end; page++) {
+        pages.push({ file_ref: source.file_ref, page });
+      }
+    }
+  }
+  return pages;
 }
 
 function stepSchema(doc: ReviewDocument, stepId: string): SchemaNode | null {
@@ -663,12 +779,13 @@ export function validateValues(
 
 /**
  * 저장 전 검증. 구조 + 값. `changedResultIds` 를 주면 그 결과만(편집 불가 상태면
- * `result_not_editable`), 안 주면 편집 가능한 모든 결과의 schema 를 본다.
+ * `result_not_editable`), 안 주면 편집 가능한 모든 결과의 schema 를 본다. `baseJob` 은
+ * `validateStructure` 로 넘긴다(이미 저장된 같은 페이지 문서 쌍 예외).
  */
 export function validateJob(
   doc: ReviewDocument,
   job: ReviewJob,
-  options: { changedResultIds?: Iterable<string> } = {},
+  options: { changedResultIds?: Iterable<string>; baseJob?: ReviewJob } = {},
 ): ValidationIssue[] {
   const ids =
     options.changedResultIds ??
@@ -676,7 +793,7 @@ export function validateJob(
       .filter(canEditResult)
       .map(result => result.id);
   return sortIssues(job, [
-    ...validateStructure(job, doc),
+    ...validateStructure(job, doc, { baseJob: options.baseJob }),
     ...validateValues(doc, job, ids),
   ]);
 }

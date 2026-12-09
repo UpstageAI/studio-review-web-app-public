@@ -15,6 +15,7 @@ import {
   type StructureMenuButtons,
   type StructurePage,
 } from "@/components/studio-ui-kit/structure-editor";
+import type { MovePagesMode } from "@/components/studio-ui-kit/move-pages-dialog";
 import {
   DOCUMENT_LABEL_MAX_LENGTH,
   labelChoices,
@@ -74,9 +75,12 @@ export function OrganizerBand() {
   const {
     stepId,
     editable,
+    sharePages,
     filmstrip,
     onBatchMove,
     onBatchDrop,
+    onBatchCopy,
+    onBatchCopyNewDocument,
     onBatchExclude,
     onBatchNewDocument,
     onSplitAndSelect,
@@ -97,9 +101,11 @@ export function OrganizerBand() {
     scope: stepId,
   }));
   const [batchError, setBatchError] = useState<DropReason | null>(null);
-  // 고른 페이지를 보내는 대화 상자. "새 문서로 분리…" 는 새 문서를 미리 고른 채 연다.
+  // 고른 페이지를 보내는 대화 상자. "새 문서로 분리…" 는 새 문서를 미리 고른 채, "다른 문서에도
+  // 넣기…" 는 함께 두기를 고른 채 연다.
   const [movingSelection, setMovingSelection] = useState<{
     initialTarget?: "new-document";
+    mode?: MovePagesMode;
   } | null>(null);
 
   const view = useMemo(
@@ -180,8 +186,16 @@ export function OrganizerBand() {
       unplacedMenu: page => t("unplacedMenu", { page: pageName(page) }),
       missing: t("missing"),
       overlap: t("overlap"),
+      shared: t("shared"),
+      copy: {
+        toDocument: t("copyToDocument"),
+        dragHint: t("copyDragHint"),
+        dropMove: t("dropMove"),
+        dropCopy: t("dropCopy"),
+      },
       dropRejected: t("dropRejected"),
       dropRejectedLocked: t("dropRejectedLocked"),
+      dropRejectedDuplicate: t("dropRejectedDuplicate"),
       groupBoundary: t("groupBoundary"),
       sizeToggle: {
         size: to("size"),
@@ -191,6 +205,7 @@ export function OrganizerBand() {
       multiDrag: {
         dragCount: count => to("dragCount", { count }),
         dragging: count => to("dragging", { count }),
+        copying: count => to("copying", { count }),
       },
     };
   }, [t, to, fileNames, multiFile]);
@@ -339,6 +354,14 @@ export function OrganizerBand() {
           </p>
         ) : null}
       </div>
+      {sharePages && editable ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="job-review-organizer-copy-hint"
+        >
+          {to("copyHint")}
+        </p>
+      ) : null}
       <OrganizerSelectionBar
         count={selection.keys.size}
         disabled={!editable}
@@ -349,6 +372,14 @@ export function OrganizerBand() {
           setBatchError(null);
           setMovingSelection({});
         }}
+        {...(sharePages
+          ? {
+              onCopy: () => {
+                setBatchError(null);
+                setMovingSelection({ mode: "copy" });
+              },
+            }
+          : {})}
         onExclude={() => settle(onBatchExclude(batch))}
         onNewDocument={() => {
           setBatchError(null);
@@ -369,6 +400,7 @@ export function OrganizerBand() {
         multiSelected={selection.keys}
         size={size}
         disabled={!editable}
+        exclusivePages={!sharePages}
         // 보통은 화면 높이 기준, 넓은 화면을 창 높이에 맞출 때는 패널에 남은 높이까지.
         maxHeight="var(--job-review-organizer-max-h)"
         className="[--job-review-organizer-max-h:60vh] xl:fit:min-h-0 xl:fit:flex-1 xl:fit:[--job-review-organizer-max-h:100%]"
@@ -402,6 +434,23 @@ export function OrganizerBand() {
               : onBatchDrop(picked, target.documentId, target.index),
           );
         }}
+        // Alt(Option) 를 누른 채 여러 장을 다른 문서에 놓으면 원본에 남긴 채 그 자리에 넣는다. 놓을
+        // 문서에 든 페이지가 없으므로 대상 문서 기준 `index` 는 그 앞에 넣을 순번과 같다.
+        {...(sharePages
+          ? {
+              onCopyPages: (
+                keys: readonly string[],
+                target: { documentId: string; index: number },
+              ) => {
+                const picked = groupSelection(new Set(keys), view.strips);
+                settle(
+                  onBatchCopy(picked, target.documentId, {
+                    beforePage: target.index + 1,
+                  }),
+                );
+              },
+            }
+          : {})}
       />
       <MovePagesDialog
         open={movingSelection !== null}
@@ -412,18 +461,24 @@ export function OrganizerBand() {
         labelChoices={firstChoices}
         defaultLabel={firstLabel}
         initialTarget={movingSelection?.initialTarget}
+        allowCopy={sharePages}
+        defaultMode={movingSelection?.mode}
         selection={{
           count: selection.keys.size,
           summary,
-          onMove: destination => {
+          onMove: (destination, mode) => {
+            const copy = mode === "copy";
             const outcome =
               destination.kind === "document"
-                ? onBatchMove(
+                ? (copy ? onBatchCopy : onBatchMove)(
                     batch,
                     destination.documentId,
                     destination.position,
                   )
-                : onBatchNewDocument(batch, destination.label);
+                : (copy ? onBatchCopyNewDocument : onBatchNewDocument)(
+                    batch,
+                    destination.label,
+                  );
             if (outcome.ok) clearSelection();
             return outcome.ok ? { ok: true } : outcome;
           },

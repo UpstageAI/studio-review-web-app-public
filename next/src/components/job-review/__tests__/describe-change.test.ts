@@ -4,10 +4,12 @@ import {
   ExactNumber,
   STRUCTURE_GROUP_ID,
   type ChangeEntry,
+  type MoveTarget,
 } from "@/lib/review-model";
 
 import {
   describeBatch,
+  sharedFragments,
   describeEntry,
   groupEntries,
   originNoteOf,
@@ -580,9 +582,105 @@ describe("groupEntries", () => {
   });
 });
 
+describe("describeEntry 넣기", () => {
+  it("문서 안 쪽 번호와 함께 파일 쪽 번호(filePages)를 넘긴다", () => {
+    const text = describeEntry(
+      entry(
+        { kind: "copy_pages" },
+        {
+          pages: [2, 3],
+          pageRefs: [
+            { file_ref: "job_1#0", page: 41 },
+            { file_ref: "job_1#0", page: 42 },
+          ],
+          otherDocumentLabel: "Receipt",
+        },
+      ),
+      placeholders,
+    );
+    expect(text).toEqual({
+      key: "copyPages",
+      values: { pages: "2, 3", filePages: "41, 42", other: "Receipt" },
+    });
+  });
+
+  it("여러 파일에 걸치면 파일 쪽 번호에 파일 이름을 붙인다", () => {
+    const text = describeEntry(
+      entry(
+        { kind: "copy_pages" },
+        {
+          pages: [1, 2],
+          pageRefs: [
+            { file_ref: "f_a", page: 5 },
+            { file_ref: "f_b", page: 1 },
+          ],
+          otherDocumentLabel: null,
+        },
+      ),
+      {
+        ...placeholders,
+        fileName: fileRef => (fileRef === "f_a" ? "a.pdf" : "b.pdf"),
+      },
+    );
+    expect(text.values).toEqual({
+      pages: "1, 2",
+      filePages: "a.pdf 5, b.pdf 1",
+      other: "(untitled)",
+    });
+  });
+});
+
 describe("describeBatch", () => {
   const p1 = { file_ref: "job_1#0", page: 1 };
   const p2 = { file_ref: "job_1#0", page: 2 };
+
+  it("넣기 묶음은 batchCopyPages, 새 문서로 넣기는 batchCopyNewDocument", () => {
+    const copy = (id: string, to: MoveTarget) =>
+      entry(
+        {
+          kind: "copy_pages",
+          id,
+          stepId: "st_c",
+          fromDocumentId: "doc_1",
+          pages: [p1],
+          to,
+          batchId: "b1",
+        },
+        {
+          documentLabel: "A",
+          pages: [1],
+          pageRefs: [{ file_ref: "job_1#0", page: 41 }],
+          otherDocumentLabel: "Target",
+        },
+      );
+    // 원본마다 문서 안 쪽 번호 뒤에 파일 쪽 번호를 괄호로 붙인다.
+    expect(
+      describeBatch(
+        [
+          copy("c1", { documentId: "doc_9", index: 0 }),
+          copy("c2", { documentId: "doc_9", index: 1 }),
+        ],
+        placeholders,
+      ),
+    ).toEqual({
+      key: "batchCopyPages",
+      values: {
+        count: 2,
+        documents: 2,
+        sources: "A 1(41); A 1(41)",
+        other: "Target",
+      },
+    });
+    expect(
+      describeBatch(
+        [
+          copy("c1", { newDocumentId: "doc_n", afterDocumentId: "doc_1" }),
+          copy("c2", { documentId: "doc_n", index: 1 }),
+        ],
+        placeholders,
+      ).key,
+    ).toBe("batchCopyNewDocument");
+  });
 
   it("전부 제외면 batchExcludePages: 장 수 합·문서 수·원본별 페이지", () => {
     const text = describeBatch(
@@ -959,5 +1057,108 @@ describe("originNoteOf", () => {
         } as Partial<ChangeEntry> & Pick<ChangeEntry, "kind">),
       ),
     ).toBeNull();
+  });
+});
+
+describe("sharedFragments", () => {
+  const ref = (page: number, file_ref = "job_1#0") => ({ file_ref, page });
+
+  it("상대 문서마다 조각 하나, 쪽 번호는 처음 나온 순서로 한 번씩", () => {
+    const entries = [
+      entry(
+        { kind: "copy_pages" },
+        {
+          sharedWith: [
+            { page: ref(2), documentId: "doc_2", label: "Receipt" },
+            { page: ref(3), documentId: "doc_2", label: "Receipt" },
+            { page: ref(2), documentId: "doc_3", label: null },
+          ],
+        },
+      ),
+      entry(
+        { kind: "copy_pages", id: "change-2" },
+        {
+          sharedWith: [{ page: ref(2), documentId: "doc_2", label: "Receipt" }],
+        },
+      ),
+    ];
+    expect(sharedFragments(entries, placeholders)).toEqual([
+      { key: "sharedWith", values: { pages: "2, 3", document: "Receipt" } },
+      { key: "sharedWith", values: { pages: "2", document: "(untitled)" } },
+    ]);
+  });
+
+  it("여러 파일이면 파일 이름을 붙이고, 공유가 없으면 빈 배열", () => {
+    const entries = [
+      entry(
+        { kind: "set_page_ranges" },
+        {
+          sharedWith: [
+            { page: ref(1, "f_a"), documentId: "doc_2", label: "R" },
+            { page: ref(4, "f_b"), documentId: "doc_2", label: "R" },
+          ],
+        },
+      ),
+    ];
+    expect(
+      sharedFragments(entries, {
+        ...placeholders,
+        fileName: fileRef => (fileRef === "f_a" ? "a.pdf" : "b.pdf"),
+      }),
+    ).toEqual([
+      {
+        key: "sharedWith",
+        values: { pages: "a.pdf 1, b.pdf 4", document: "R" },
+      },
+    ]);
+    expect(
+      sharedFragments([entry({ kind: "set_label" })], placeholders),
+    ).toEqual([]);
+  });
+
+  it("라벨과 쪽 번호가 같은 상대 문서 여럿은 조각 하나(sharedWithMany)로 묶는다", () => {
+    const entries = [
+      entry(
+        { kind: "copy_pages" },
+        {
+          sharedWith: [
+            { page: ref(121), documentId: "doc_1", label: "invoice" },
+            { page: ref(121), documentId: "doc_14", label: "invoice" },
+            { page: ref(121), documentId: "doc_20", label: null },
+            { page: ref(121), documentId: "doc_21", label: null },
+            { page: ref(121), documentId: "doc_5", label: "receipt" },
+          ],
+        },
+      ),
+    ];
+    expect(sharedFragments(entries, placeholders)).toEqual([
+      {
+        key: "sharedWithMany",
+        values: { pages: "121", document: "invoice", count: 2 },
+      },
+      {
+        key: "sharedWithMany",
+        values: { pages: "121", document: "(untitled)", count: 2 },
+      },
+      { key: "sharedWith", values: { pages: "121", document: "receipt" } },
+    ]);
+  });
+
+  it("같은 라벨이라도 쪽 번호가 다르면 따로 둔다", () => {
+    const entries = [
+      entry(
+        { kind: "copy_pages" },
+        {
+          sharedWith: [
+            { page: ref(121), documentId: "doc_1", label: "invoice" },
+            { page: ref(122), documentId: "doc_14", label: "invoice" },
+          ],
+        },
+      ),
+    ];
+    expect(sharedFragments(entries, placeholders)).toEqual([
+      { key: "sharedWith", values: { pages: "121", document: "invoice" } },
+      { key: "sharedWith", values: { pages: "122", document: "invoice" } },
+    ]);
   });
 });

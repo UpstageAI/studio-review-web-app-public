@@ -17,6 +17,7 @@ import {
   groupOf,
   labelChoices,
   type IssueCode,
+  type SourceRange,
   type ValidationIssue,
 } from "@/lib/review-model";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,10 @@ import { documentKey } from "./job-review-state";
 import { NewDocumentDialog } from "./new-document-dialog";
 import { useOrganizer } from "./organizer-context";
 import { showsFilmstripBand } from "./organizer-view";
+import {
+  PageOverlapChoice,
+  type PageOverlapChoiceValue,
+} from "./page-overlap-choice";
 import { pageRangeRows, sourcesFromRows } from "./structure-view";
 import { usePageRangeLabels } from "./use-page-range-labels";
 import { useDropReasonText } from "./use-drop-reason-text";
@@ -40,6 +45,7 @@ const LABEL_FIELD_CLASS_NAMES = { trigger: "w-full" } as const;
 const ISSUE_CODES: readonly IssueCode[] = [
   "page_missing",
   "duplicate_review_page",
+  "identical_review_pages",
   "page_overlap",
   "page_out_of_range",
   "label_not_in_config",
@@ -62,7 +68,9 @@ const ISSUE_CODES: readonly IssueCode[] = [
 export function StructurePanel() {
   const t = useTranslations("review.structure");
   const tsave = useTranslations("review.save");
-  const { state, job, selected, docPages, docChanges, issues } = useJobReview();
+  const tf = useTranslations("review.filmstrip");
+  const { state, job, selected, docPages, docChanges, issues, documents } =
+    useJobReview();
   const actions = useStructureActions();
   const pageTools = useReviewPolicy().features.pageTools;
   const rangeLabels = usePageRangeLabels();
@@ -74,6 +82,16 @@ export function StructurePanel() {
     [t],
   );
   const [creating, setCreating] = useState(false);
+  // 다른 문서의 페이지를 가져오는 범위를 확정했을 때(문서끼리 페이지를 함께 가질 수 있는 Job): 바로
+  // 적용하지 않고 옮기기 / 함께 두기를 고르게 한다. 취소하면 입력을 문서의 지금 범위로 되돌린다.
+  const [pendingRanges, setPendingRanges] = useState<{
+    documentId: string;
+    /** 확정할 때의 문서 범위. 그 사이 범위가 바뀌면(되돌리기 등) 고르던 것을 버린다. */
+    rows: ReturnType<typeof pageRangeRows>;
+    sourceFiles: SourceRange[];
+  } | null>(null);
+  const [overlap, setOverlap] = useState<PageOverlapChoiceValue>("move");
+  const [rangeEpoch, setRangeEpoch] = useState(0);
   const reasonText = useDropReasonText();
   const [filmstripOpen] = useFilmstripOpen();
   const { open: organizerOpen } = useOrganizer();
@@ -111,6 +129,70 @@ export function StructurePanel() {
   const initialRow = viewing
     ? { fileRef: viewing.file_ref, text: String(viewing.page) }
     : undefined;
+  const pending =
+    pendingRanges &&
+    pendingRanges.documentId === document.document_id &&
+    pendingRanges.rows === rows
+      ? pendingRanges
+      : null;
+  // 다른 문서로 옮겼거나 범위가 밖에서 바뀌면 고르던 것을 버린다(렌더 중 상태 보정). 다음에 묻을 때
+  // 기본값(옮기기)으로 시작하도록 고른 방식도 되돌린다.
+  if (pendingRanges && !pending) {
+    setPendingRanges(null);
+    setOverlap("move");
+  }
+  const commitRanges = (sourceFiles: SourceRange[]) => {
+    if (
+      actions.sharePages &&
+      actions.takesFromOthers(document.document_id, sourceFiles)
+    ) {
+      setPendingRanges({
+        documentId: document.document_id,
+        rows,
+        sourceFiles,
+      });
+      setOverlap("move");
+      return;
+    }
+    setPendingRanges(null);
+    setOverlap("move");
+    actions.onSetPageRanges(document.document_id, sourceFiles);
+  };
+  const applyPending = () => {
+    if (!pending) return;
+    actions.onSetPageRanges(
+      document.document_id,
+      pending.sourceFiles,
+      overlap === "share" ? "share" : undefined,
+    );
+    setPendingRanges(null);
+    setOverlap("move");
+  };
+  const cancelPending = () => {
+    setPendingRanges(null);
+    setOverlap("move");
+    setRangeEpoch(epoch => epoch + 1);
+  };
+  // 이 문서와 페이지가 완전히 같은 다른 문서(저장을 막는다).
+  const identicalTo = issues.flatMap(issue => {
+    if (
+      issue.code !== "identical_review_pages" ||
+      issue.where.kind !== "document" ||
+      issue.where.documentId !== document.document_id
+    ) {
+      return [];
+    }
+    const other = issue.detail?.otherDocumentId;
+    return typeof other === "string" ? [other] : [];
+  });
+  const identicalText =
+    identicalTo.length > 0
+      ? t("identical", {
+          document:
+            documents.find(item => item.document.document_id === identicalTo[0])
+              ?.document.label ?? tf("untitled"),
+        })
+      : null;
   const change = docChanges.get(
     documentKey({ stepId: selected.stepId, documentId: document.document_id }),
   );
@@ -171,19 +253,59 @@ export function StructurePanel() {
           {t("pageRanges.title")}
         </h3>
         <PageRangeEditor
-          key={document.document_id}
+          key={`${document.document_id}\u0000${rangeEpoch}`}
           rows={rows}
           fileOptions={fileOptions}
           validate={rangeLabels.validate}
           onCommit={next => {
             const parsed = sourcesFromRows(next);
-            if (parsed) actions.onSetPageRanges(document.document_id, parsed);
+            if (parsed) commitRanges(parsed);
           }}
           disabled={!actions.editable}
           labels={rangeLabels.labels}
           testId="job-review-structure-ranges"
         />
+        {pending ? (
+          <div className="flex flex-col gap-2">
+            <PageOverlapChoice
+              value={overlap}
+              onChange={setOverlap}
+              disabled={!actions.editable}
+              testId="job-review-structure-ranges-overlap"
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={!actions.editable}
+                onClick={applyPending}
+                data-testid="job-review-structure-ranges-overlap-button-apply"
+              >
+                {t("overlapChoice.apply")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={cancelPending}
+                data-testid="job-review-structure-ranges-overlap-button-cancel"
+              >
+                {t("overlapChoice.cancel")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
+
+      {identicalText ? (
+        <p
+          role="alert"
+          className="rounded-md border border-state-error/30 bg-state-error-background px-3 py-2 text-xs text-state-error-foreground"
+          data-testid="job-review-structure-identical"
+        >
+          {identicalText}
+        </p>
+      ) : null}
 
       {excluded ? (
         <p
@@ -258,6 +380,12 @@ export function StructurePanel() {
         afterDocumentId={document.document_id}
         initialRow={initialRow}
         onCreate={actions.onAddDocument}
+        {...(actions.sharePages
+          ? {
+              takesFromOthers: (files: readonly SourceRange[]) =>
+                actions.takesFromOthers(null, files),
+            }
+          : {})}
       />
 
       {change?.pageSetChanged ? (

@@ -148,8 +148,13 @@ export type DocAddress = {
 export type IssueCode =
   | "page_missing"
   | "page_overlap"
-  /** 한 문서가 같은 페이지를 두 번, 또는 제외 안 된 두 문서가 같은 페이지를 가짐. */
+  /**
+   * 한 문서가 같은 페이지를 두 번, 또는 페이지 공유가 허용되지 않는 그룹(Classify 가 아님)에서
+   * 제외 안 된 두 문서가 같은 페이지를 가짐.
+   */
   | "duplicate_review_page"
+  /** 같은 Classify 보기의 제외 안 된 두 문서가 페이지 집합까지 같음. */
+  | "identical_review_pages"
   | "page_out_of_range"
   | "schema_violation"
   | "label_not_in_config"

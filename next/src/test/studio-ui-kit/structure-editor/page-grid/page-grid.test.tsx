@@ -460,6 +460,35 @@ describe("PageGrid", () => {
     expect(within(d4).getByTestId("grid-label-input")).toBeDisabled();
   });
 
+  it("머리·셀 메뉴는 작은 ⋯ 버튼 폭이 아니라 항목 글자 폭으로 그린다", async () => {
+    renderGrid();
+    const headerMenu = await openMenu(
+      within(header("d2")).getByTestId("grid-header-menu-open"),
+    );
+    expect(headerMenu.menu).toHaveClass("w-max", "max-w-80");
+    await headerMenu.user.keyboard("{Escape}");
+
+    const cellMenu = await openMenu(
+      within(cell("a.pdf:2")).getByTestId("grid-cell-menu-open"),
+    );
+    expect(cellMenu.menu).toHaveClass("w-max", "max-w-80");
+  });
+
+  it("셀 메뉴의 문서 목록 하위 메뉴는 20rem 과 보이는 화면 높이 중 작은 값을 넘지 않고 그 안에서 세로로 스크롤한다", async () => {
+    renderGrid();
+    const opened = await openMenu(
+      within(cell("a.pdf:1")).getByTestId("grid-cell-menu-open"),
+    );
+    await opened.user.click(
+      within(opened.menu).getByTestId("grid-cell-menu-move"),
+    );
+    const sub = (await screen.findAllByRole("menu")).at(-1)!;
+    expect(sub).toHaveClass(
+      "max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))]",
+      "overflow-y-auto",
+    );
+  });
+
   it("문서 셀 메뉴 5 항목: 순서·비활성 조건과 콜백", async () => {
     const { calls } = renderGrid();
 
@@ -1241,6 +1270,21 @@ describe("PageGrid — 콜백 ↔ 문구 짝 표", () => {
     "page-earlier": { shown: () => cellMenu("a.pdf:2", "earlier") },
     "page-later": { shown: () => cellMenu("a.pdf:2", "later") },
     "page-move": { shown: () => cellMenu("a.pdf:2", "move") },
+    "page-copy": {
+      props: {
+        onCopyPage: () => {},
+        labels: {
+          ...LABELS,
+          copy: {
+            toDocument: "다른 문서에도 넣기",
+            dragHint: "Alt 를 누른 채 끌면 함께 둡니다",
+            dropMove: "옮기기",
+            dropCopy: "함께 두기",
+          },
+        },
+      },
+      shown: () => cellMenu("a.pdf:2", "copy"),
+    },
     "page-split": { shown: () => cellMenu("a.pdf:2", "split") },
     "page-exclude": { shown: () => cellMenu("a.pdf:2", "exclude") },
     "split-button": { shown: present("grid-cell-split") },

@@ -252,8 +252,9 @@ export function JobReviewProvider({
     if ((mode !== "structure" && !trayOpen) || !currentDoc || !job) return [];
     return validateJob(currentDoc, job, {
       changedResultIds: changedValueResultIds(entries ?? []),
+      baseJob: baseJob ?? undefined,
     });
-  }, [mode, trayOpen, currentDoc, entries, job]);
+  }, [mode, trayOpen, currentDoc, entries, job, baseJob]);
 
   // 상단 Step 탭: Job 의 탭 중 선택 문서에 해당하는 것만. 아직 고르지 않았거나 고른 탭이
   // 없어졌으면(다시 불러오기·다른 문서 선택) 기본 탭을 보인다.

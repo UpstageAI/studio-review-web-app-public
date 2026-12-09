@@ -8,6 +8,7 @@ import {
   reorderPages,
   restorePages,
   setLabel,
+  setPageRanges,
   setValue,
   splitDocument,
   type EditResult,
@@ -366,8 +367,20 @@ describe("movePages (E6)", () => {
 
   it("제외 문서가 비면 지우고 excluded_documents 에서도 뺀다", () => {
     const job2 = twoGroupDoc().jobs[0]!;
-    const next = ok(
+    // doc_a 도 1 쪽을 가져서 그대로는 이미 가진 문서로의 이동이다. doc_a 를 2 쪽으로 바꿔 둔다.
+    expect(
       movePages(job2, S, "doc_x", [p(0, 1, "job_G")], {
+        documentId: "doc_a",
+        index: 1,
+      }),
+    ).toEqual({ ok: false, reason: "page_already_in_target" });
+    const prepared = ok(
+      setPageRanges(job2, S, "doc_a", [
+        { file_ref: "job_G#0", page_ranges: [[2, 2]] },
+      ]),
+    );
+    const next = ok(
+      movePages(prepared, S, "doc_x", [p(0, 1, "job_G")], {
         documentId: "doc_a",
         index: 1,
       }),
@@ -436,9 +449,21 @@ describe("excludePages·restorePages (E10)", () => {
     const next = ok(excludePages(job2, S, "doc_x", [p(0, 1, "job_G")]));
     expect(documentIds(next)).toEqual(["doc_a", "doc_b"]);
     expect(next.file_groups!.excluded_documents).toEqual([]);
+    // 1 쪽은 제외 안 된 doc_a 도 가져서 excluded_pages 에 넣지 않는다(넣으면 page_overlap).
     expect(
       flattenSources(next.file_groups!.excluded_pages).map(pageKey),
-    ).toEqual(["job_G#0:2", "job_G#0:1"]);
+    ).toEqual(["job_G#0:2"]);
+    // doc_a 를 2 쪽으로 바꿔 1 쪽을 doc_x 만 가지면 지금처럼 제외 목록으로 간다.
+    const alone = ok(
+      setPageRanges(job2, S, "doc_a", [
+        { file_ref: "job_G#0", page_ranges: [[2, 2]] },
+      ]),
+    );
+    const excluded = ok(excludePages(alone, S, "doc_x", [p(0, 1, "job_G")]));
+    expect(documentIds(excluded)).toEqual(["doc_a", "doc_b"]);
+    expect(
+      flattenSources(excluded.file_groups!.excluded_pages).map(pageKey),
+    ).toEqual(["job_G#0:1"]);
   });
 
   it("이미 제외한 페이지는 already_excluded, 다시 넣은 뒤에는 제외 가능", () => {

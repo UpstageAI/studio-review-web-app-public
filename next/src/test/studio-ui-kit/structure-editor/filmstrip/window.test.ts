@@ -302,12 +302,12 @@ describe("recenterViewport", () => {
 });
 
 describe("pageMenuItems", () => {
-  it("접힌 띠는 다른 문서로·제외만", () => {
-    expect(pageMenuItems("collapsed")).toEqual(["move", "exclude"]);
+  it("접힌 띠는 다른 문서로·다른 문서에도 넣기·제외만", () => {
+    expect(pageMenuItems("collapsed")).toEqual(["move", "copy", "exclude"]);
   });
 
-  it("펼친 띠·전체 보기는 네 항목", () => {
-    const all = ["left", "right", "move", "exclude"];
+  it("펼친 띠·전체 보기는 다섯 항목", () => {
+    const all = ["left", "right", "move", "copy", "exclude"];
     expect(pageMenuItems("windowed")).toEqual(all);
     expect(pageMenuItems("full")).toEqual(all);
   });

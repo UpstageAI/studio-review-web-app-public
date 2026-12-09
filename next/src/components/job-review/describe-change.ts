@@ -25,6 +25,7 @@ export type ChangeTextKey =
   | "split"
   | "merge"
   | "movePages"
+  | "copyPages"
   | "excludePages"
   | "restorePages"
   | "restoreToNewDocument"
@@ -39,8 +40,10 @@ export type ChangeTextKey =
   | "replaceStructure"
   | "replaceStructureChanged"
   | "batchMovePages"
+  | "batchCopyPages"
   | "batchExcludePages"
-  | "batchNewDocument";
+  | "batchNewDocument"
+  | "batchCopyNewDocument";
 
 /** 목록으로 이어 붙일 문구 조각. host 가 `review.tray.fragments.<key>` 로 만든다. */
 export type ChangeFragmentKey =
@@ -54,7 +57,9 @@ export type ChangeFragmentKey =
   | "structureReordered"
   | "structureGroups"
   | "structureLabelChange"
-  | "structureDocument";
+  | "structureDocument"
+  | "sharedWith"
+  | "sharedWithMany";
 
 export type ChangeFragment = {
   key: ChangeFragmentKey;
@@ -239,6 +244,30 @@ function pagesText(entry: ChangeEntry): string {
   return String(entry.description.pageRefs?.length ?? 0);
 }
 
+/**
+ * 넣기 항목의 파일 쪽 번호(`pageRefs`, 문서 안 위치 `pages` 와 같은 순서). 공유 조각과 같은 규칙으로
+ * 여러 파일에 걸치면 "파일 쪽" 으로 적는다.
+ */
+function filePagesText(
+  entry: ChangeEntry,
+  placeholders: ChangeTextPlaceholders,
+): string {
+  return pageRefsText(entry.description.pageRefs ?? [], placeholders);
+}
+
+function pageRefsText(
+  pages: readonly { file_ref: string; page: number }[],
+  placeholders: ChangeTextPlaceholders,
+): string {
+  const name = placeholders.fileName ?? ((fileRef: string) => fileRef);
+  const files = new Set(pages.map(page => page.file_ref));
+  return pages
+    .map(page =>
+      files.size > 1 ? `${name(page.file_ref)} ${page.page}` : page.page,
+    )
+    .join(", ");
+}
+
 /** 항목 하나의 문구 키와 값. */
 export function describeEntry(
   entry: ChangeEntry,
@@ -352,6 +381,15 @@ export function describeEntry(
             values: { pages: pagesText(entry), to: entry.to.index + 1 },
           }
         : { key: "movePages", values: { pages: pagesText(entry), other } };
+    case "copy_pages":
+      return {
+        key: "copyPages",
+        values: {
+          pages: pagesText(entry),
+          filePages: filePagesText(entry, placeholders),
+          other,
+        },
+      };
     case "exclude_pages":
       return { key: "excludePages", values: { pages: pagesText(entry) } };
     case "restore_pages":
@@ -424,7 +462,8 @@ export function describeEntry(
 
 /**
  * 일괄 편집 묶음(같은 `batchId` 의 항목들) 하나의 문구 키와 값. 전부 제외면 `batchExcludePages`,
- * 첫 항목이 새 문서를 만들면 `batchNewDocument`, 그 밖은 `batchMovePages`. `count` 는 모든 항목의
+ * 첫 항목이 새 문서를 만들면 `batchNewDocument`(넣기 묶음은 `batchCopyNewDocument`), 그 밖은
+ * `batchMovePages`(넣기 묶음은 `batchCopyPages`). `count` 는 모든 항목의
  * 페이지 수 합, `documents` 는 항목(원본 문서) 수, `sources` 는 원본마다 "라벨 페이지" 를 "; " 로
  * 이은 것, `other` 는 첫 항목의 상대 문서(옮긴 대상, 새 문서면 첫 원본) 라벨.
  */
@@ -435,15 +474,24 @@ export function describeBatch(
   const first = entries[0];
   let count = 0;
   for (const entry of entries) {
-    if (entry.kind === "move_pages" || entry.kind === "exclude_pages") {
+    if (
+      entry.kind === "move_pages" ||
+      entry.kind === "copy_pages" ||
+      entry.kind === "exclude_pages"
+    ) {
       count += entry.pages.length;
     }
   }
+  // 넣기 묶음은 문서 안 쪽 번호 뒤에 공유 조각과 같은 파일 쪽 번호를 괄호로 붙인다.
+  const copy = first?.kind === "copy_pages";
   const sources = entries
-    .map(
-      entry =>
-        `${entry.description.documentLabel ?? placeholders.untitled} ${pagesText(entry)}`,
-    )
+    .map(entry => {
+      const label = entry.description.documentLabel ?? placeholders.untitled;
+      const pages = pagesText(entry);
+      return copy
+        ? `${label} ${pages}(${filePagesText(entry, placeholders)})`
+        : `${label} ${pages}`;
+    })
     .join("; ");
   const base = { count, documents: entries.length, sources };
   if (entries.every(entry => entry.kind === "exclude_pages")) {
@@ -453,10 +501,67 @@ export function describeBatch(
     ...base,
     other: first?.description.otherDocumentLabel ?? placeholders.untitled,
   };
+  if (copy) {
+    return "newDocumentId" in first.to
+      ? { key: "batchCopyNewDocument", values }
+      : { key: "batchCopyPages", values };
+  }
   if (first?.kind === "move_pages" && "newDocumentId" in first.to) {
     return { key: "batchNewDocument", values };
   }
   return { key: "batchMovePages", values };
+}
+
+/**
+ * 변경(묶음이면 모든 항목)이 새로 만든 공유의 조각: 함께 갖게 된 상대 문서마다 하나(처음 나온 순서),
+ * `pages` 는 그 문서와 함께 갖게 된 쪽 번호(여러 파일이면 "파일 쪽"). 라벨과 쪽 번호가 같은 상대
+ * 문서가 여럿이면(같은 라벨 문서 둘과 같은 페이지를 함께 가짐) 같은 문장이 되풀이되지 않게 조각
+ * 하나(`sharedWithMany`, `count` = 문서 수)로 묶는다. 새 공유가 없으면 빈 배열.
+ */
+export function sharedFragments(
+  entries: readonly ChangeEntry[],
+  placeholders: ChangeTextPlaceholders,
+): ChangeFragment[] {
+  const byDocument = new Map<
+    string,
+    { label: string | null; pages: { file_ref: string; page: number }[] }
+  >();
+  for (const entry of entries) {
+    for (const item of entry.description.sharedWith ?? []) {
+      const group = byDocument.get(item.documentId) ?? {
+        label: item.label,
+        pages: [],
+      };
+      if (
+        !group.pages.some(
+          page =>
+            page.file_ref === item.page.file_ref &&
+            page.page === item.page.page,
+        )
+      ) {
+        group.pages.push(item.page);
+      }
+      byDocument.set(item.documentId, group);
+    }
+  }
+  const merged = new Map<
+    string,
+    { pages: string; document: string; count: number }
+  >();
+  for (const group of byDocument.values()) {
+    const pages = pageRefsText(group.pages, placeholders);
+    const document = group.label ?? placeholders.untitled;
+    const key = JSON.stringify([document, pages]);
+    const same = merged.get(key);
+    if (same) same.count += 1;
+    else merged.set(key, { pages, document, count: 1 });
+  }
+  return [...merged.values()].map(
+    ({ pages, document, count }): ChangeFragment =>
+      count > 1
+        ? { key: "sharedWithMany", values: { pages, document, count } }
+        : { key: "sharedWith", values: { pages, document } },
+  );
 }
 
 /** 트레이 항목의 출처 줄 문구 키와 값(`review.tray.<key>`). 이력에서 불러온 항목이 아니면 `null`. */
@@ -488,7 +593,9 @@ export type ChangeGroup = {
 };
 
 function batchIdOf(entry: ChangeEntry): string | undefined {
-  return entry.kind === "move_pages" || entry.kind === "exclude_pages"
+  return entry.kind === "move_pages" ||
+    entry.kind === "copy_pages" ||
+    entry.kind === "exclude_pages"
     ? entry.batchId
     : undefined;
 }

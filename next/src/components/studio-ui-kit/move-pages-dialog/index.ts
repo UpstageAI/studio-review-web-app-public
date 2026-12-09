@@ -5,6 +5,8 @@ export type {
   MovePagesDestination,
   MovePagesDialogLabels,
   MovePagesDialogProps,
+  MovePagesMode,
+  MovePagesModeLabels,
   MovePagesPosition,
   MovePagesRequest,
   MovePagesResult,

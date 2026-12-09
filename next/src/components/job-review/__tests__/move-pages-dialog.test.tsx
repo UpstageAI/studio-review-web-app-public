@@ -574,3 +574,95 @@ describe("MovePagesDialog 닫기", () => {
     expect(byId("label-select")).toHaveTextContent("Invoice");
   });
 });
+
+describe("MovePagesDialog 옮기기 · 함께 두기", () => {
+  function renderCopy(props: {
+    allowCopy?: boolean;
+    defaultMode?: "move" | "copy";
+    selection?: boolean;
+  }) {
+    const rangeMoves: MovePagesInput[] = [];
+    const selectionMoves: [MoveDestination, string | undefined][] = [];
+    const common = {
+      open: true,
+      onOpenChange: () => {},
+      targets: TARGETS,
+      labelChoices: null,
+      defaultLabel: null,
+      ...(props.allowCopy !== undefined ? { allowCopy: props.allowCopy } : {}),
+      ...(props.defaultMode ? { defaultMode: props.defaultMode } : {}),
+    };
+    renderWithIntl(
+      props.selection ? (
+        <MovePagesDialog
+          {...common}
+          selection={{
+            count: 2,
+            summary: "2장",
+            onMove: (destination, mode) => {
+              selectionMoves.push([destination, mode]);
+              return { ok: true };
+            },
+          }}
+        />
+      ) : (
+        <MovePagesDialog
+          {...common}
+          documentId="doc-a"
+          docPages={PAGES}
+          currentIndex={0}
+          onMove={input => {
+            rangeMoves.push(input);
+            return { ok: true };
+          }}
+        />
+      ),
+    );
+    return { rangeMoves, selectionMoves };
+  }
+
+  it("allowCopy 가 없으면 선택이 없고 요청에 copy 가 없다", async () => {
+    const { rangeMoves } = renderCopy({});
+    expect(queryById("radio-mode-copy")).toBeNull();
+    await submit();
+    expect(rangeMoves[0]).not.toHaveProperty("copy");
+  });
+
+  it("allowCopy 면 기본 옮기기, 함께 두기를 고르면 copy 로 보낸다", async () => {
+    const { rangeMoves } = renderCopy({ allowCopy: true });
+    expect(input("radio-mode-move")).toBeChecked();
+    expect(dialog()).toHaveTextContent("함께 두기");
+    await userEvent.click(input("radio-mode-copy"));
+    expect(byId("button-move")).toHaveTextContent("넣기");
+    await submit();
+    expect(rangeMoves[0]).toMatchObject({ documentId: "doc-a", copy: true });
+  });
+
+  it("선택 모드: defaultMode copy 로 열리고 mode 를 넘긴다", async () => {
+    const { selectionMoves } = renderCopy({
+      allowCopy: true,
+      defaultMode: "copy",
+      selection: true,
+    });
+    expect(input("radio-mode-copy")).toBeChecked();
+    await submit();
+    expect(selectionMoves[0]?.[1]).toBe("copy");
+  });
+
+  it("allowCopy 면 제목·대상 칸·순번 칸이 두 방식에 맞는 문구, 없으면 지금 문구", async () => {
+    renderCopy({ allowCopy: true });
+    expect(screen.getByRole("heading")).toHaveTextContent("페이지 옮기기·넣기");
+    expect(dialog()).toHaveTextContent("대상 문서");
+    expect(dialog()).not.toHaveTextContent("옮길 문서");
+    await userEvent.click(byId("radio-before"));
+    expect(screen.getByLabelText("대상 문서 안 순번 (1–4)")).toBe(
+      input("input-before"),
+    );
+  });
+
+  it("allowCopy 가 없으면 제목·대상 칸은 옮기기 문구 그대로", () => {
+    renderCopy({ allowCopy: false });
+    expect(screen.getByRole("heading")).toHaveTextContent(/^페이지 옮기기$/);
+    expect(dialog()).toHaveTextContent("옮길 문서");
+  });
+});

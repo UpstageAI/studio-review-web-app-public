@@ -9,6 +9,7 @@ import {
 import type { JsonValue } from "../json";
 import { readReviewDocument } from "../normalize";
 import { changedValueResultIds, planSave } from "../save-plan";
+import { sharedPagesDoc } from "./fixtures/builders";
 import { MAX_INLINE_IMPORT_BYTES, buildUploadBody } from "../upload";
 
 function docText(options: { schema?: boolean; amount?: JsonValue } = {}) {
@@ -191,6 +192,43 @@ describe("planSave", () => {
       kind: "ready",
       text: upload.text,
       body: upload.body,
+    });
+  });
+
+  it("열었을 때 이미 같았던 문서 쌍은 막지 않고, 편집으로 새로 같아진 쌍은 막는다", () => {
+    const identical = (third: readonly [number, number]) =>
+      sharedPagesDoc({
+        ranges: [[1, 2], [1, 2], third],
+      });
+    const relabel = (session: ReviewSession) =>
+      change(session, {
+        kind: "set_label",
+        jobId: "job_S",
+        stepId: "st_classify",
+        documentId: "doc_3",
+        label: "memo",
+      });
+    const kept = relabel(createSession(identical([3, 3])));
+    expect(planSave(kept, LIMIT).kind).toBe("ready");
+
+    // 원본은 doc_1·doc_2 가 다르고, 지금은 같다(구조 변경 항목과 함께).
+    const base = createSession(
+      sharedPagesDoc({
+        ranges: [
+          [1, 2],
+          [2, 2],
+          [3, 3],
+        ],
+      }),
+    );
+    const edited = relabel(base);
+    const session: ReviewSession = {
+      ...edited,
+      current: relabel(createSession(identical([3, 3]))).current,
+    };
+    expect(planSave(session, LIMIT)).toEqual({
+      kind: "blocked",
+      reason: "issues",
     });
   });
 });

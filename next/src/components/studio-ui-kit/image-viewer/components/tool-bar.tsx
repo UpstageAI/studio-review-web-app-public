@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Icons } from "../../shared/ui/icon/icon";
 import { MAX_ZOOM_RATIO, MIN_ZOOM_RATIO } from "../constants/image-viewer";
+import { adjacentPageIndex, isNavigablePage } from "../utils/page-navigation";
 import { ToolZoom } from "./tool-zoom";
 import { BaseIcon } from "../../shared/ui/icon/base-icon";
 import { ExpandIcon } from "lucide-react";
@@ -10,6 +11,19 @@ const ICON_BUTTON_CLASS_NAME =
   "inline-flex h-7 w-7 min-w-0 cursor-pointer appearance-none items-center justify-center whitespace-nowrap rounded-md border-0 bg-transparent p-0 text-sm font-medium leading-6 text-muted-foreground transition-colors hover:bg-background hover:text-foreground hover:opacity-90 focus:outline-hidden focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-hidden active:opacity-90 disabled:pointer-events-none disabled:cursor-default disabled:opacity-35";
 const TOOL_ICON_BUTTON_CLASS_NAME = `${ICON_BUTTON_CLASS_NAME} hover:shadow-xs`;
 
+export interface PageNavigationButtonRenderArgs {
+  direction: "previous" | "next";
+  /** 버튼이 비활성인지 */
+  disabled: boolean;
+  /**
+   * `navigablePageIndexes` 제한 때문에 비활성인지 — 제한이 없었다면 눌렸을 버튼이면
+   * `true`. 문서의 첫 쪽·마지막 쪽이라 비활성이면 `false`다.
+   */
+  restricted: boolean;
+  /** Core 가 그린 버튼. 반환값에 그대로 포함해야 이동이 동작한다. */
+  button: React.ReactElement;
+}
+
 export interface ImageViewToolbarProps {
   fileVisible: boolean;
   imageScale: number;
@@ -17,6 +31,18 @@ export interface ImageViewToolbarProps {
   numberOfPages: number;
   pageIndex: number;
   onPageSelect: (index: number) => void;
+  /**
+   * 이전/다음 버튼과 쪽 번호 입력으로 갈 수 있는 쪽(0부터, 오름차순·중복 없음).
+   * `null`·미전달이면 문서 전체를 오간다.
+   */
+  navigablePageIndexes?: readonly number[] | null;
+  /**
+   * 이전/다음 버튼을 host 가 감싸 그린다(툴팁 등). 반환 요소는 버튼 한 칸을 대신한다.
+   * 미전달이면 버튼을 그대로 그린다.
+   */
+  renderPageNavigationButton?: (
+    args: PageNavigationButtonRenderArgs,
+  ) => React.ReactNode;
   onRotate?(): void;
   onReset?(): void;
   testId?: string;
@@ -29,6 +55,8 @@ export function ImageViewToolbar({
   numberOfPages,
   pageIndex,
   onPageSelect,
+  navigablePageIndexes,
+  renderPageNavigationButton,
   onRotate,
   onReset,
   testId,
@@ -36,6 +64,28 @@ export function ImageViewToolbar({
   const [inputValue, setInputValue] = useState("");
   const [isFocused, setIsFocused] = useState(false);
   const cancelPageEditRef = useRef(false);
+
+  // 목록이 없으면 기존 식을 그대로 쓴다 — pageIndex 가 쪽 수를 벗어난 경우의
+  // 결과가 "가까운 허용 쪽" 규칙과 달라, 제한 없는 사용처의 동작을 지킨다.
+  const navigable =
+    navigablePageIndexes && navigablePageIndexes.length > 0
+      ? navigablePageIndexes
+      : null;
+  const prevTarget = navigable
+    ? adjacentPageIndex(pageIndex, navigable, -1)
+    : Math.max(pageIndex - 1, 0);
+  const nextTarget = navigable
+    ? adjacentPageIndex(pageIndex, navigable, 1)
+    : Math.min(pageIndex + 1, numberOfPages - 1);
+  const prevDisabled = navigable ? prevTarget === null : pageIndex <= 0;
+  const nextDisabled = navigable
+    ? nextTarget === null
+    : pageIndex >= numberOfPages - 1;
+  // 제한이 없었다면 갈 쪽이 있었는지 — 문서 양 끝이라 막힌 경우와 구분한다.
+  const prevRestricted =
+    navigable !== null && prevTarget === null && pageIndex > 0;
+  const nextRestricted =
+    navigable !== null && nextTarget === null && pageIndex < numberOfPages - 1;
 
   const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
     cancelPageEditRef.current = false;
@@ -50,7 +100,8 @@ export function ImageViewToolbar({
       !cancelPageEditRef.current &&
       !isNaN(parsed) &&
       parsed >= 1 &&
-      parsed <= numberOfPages
+      parsed <= numberOfPages &&
+      (!navigable || isNavigablePage(parsed - 1, navigable))
     ) {
       onPageSelect(parsed - 1);
     }
@@ -69,6 +120,35 @@ export function ImageViewToolbar({
       e.currentTarget.blur();
     }
   };
+
+  const prevButton = (
+    <button
+      type="button"
+      className={ICON_BUTTON_CLASS_NAME}
+      disabled={prevDisabled}
+      aria-label="Previous page"
+      onClick={() => {
+        if (prevTarget !== null) onPageSelect(prevTarget);
+      }}
+      data-testid={testId ? `${testId}-prev-page` : "image-toolbar-prev-page"}
+    >
+      <BaseIcon source={Icons.ChevronUp} className="h-3.5 w-3.5" />
+    </button>
+  );
+  const nextButton = (
+    <button
+      type="button"
+      className={ICON_BUTTON_CLASS_NAME}
+      disabled={nextDisabled}
+      aria-label="Next page"
+      onClick={() => {
+        if (nextTarget !== null) onPageSelect(nextTarget);
+      }}
+      data-testid={testId ? `${testId}-next-page` : "image-toolbar-next-page"}
+    >
+      <BaseIcon source={Icons.ChevronDown} className="h-3.5 w-3.5" />
+    </button>
+  );
 
   return (
     <div
@@ -132,21 +212,14 @@ export function ImageViewToolbar({
         </div>
 
         <span className="grid h-8 shrink-0 grid-cols-[1.75rem_minmax(3rem,auto)_1.75rem] items-center rounded-lg bg-muted/60 p-0.5">
-          <button
-            type="button"
-            className={ICON_BUTTON_CLASS_NAME}
-            disabled={pageIndex <= 0}
-            aria-label="Previous page"
-            onClick={() => {
-              const prevPage = Math.max(pageIndex - 1, 0);
-              onPageSelect(prevPage);
-            }}
-            data-testid={
-              testId ? `${testId}-prev-page` : "image-toolbar-prev-page"
-            }
-          >
-            <BaseIcon source={Icons.ChevronUp} className="h-3.5 w-3.5" />
-          </button>
+          {renderPageNavigationButton
+            ? renderPageNavigationButton({
+                direction: "previous",
+                disabled: prevDisabled,
+                restricted: prevRestricted,
+                button: prevButton,
+              })
+            : prevButton}
 
           <span className="grid min-w-[3.75rem] grid-cols-[1.75rem_auto_1.75rem] items-center justify-items-center tabular-nums">
             {numberOfPages > 1 ? (
@@ -187,21 +260,14 @@ export function ImageViewToolbar({
             </span>
           </span>
 
-          <button
-            type="button"
-            className={ICON_BUTTON_CLASS_NAME}
-            disabled={pageIndex >= numberOfPages - 1}
-            aria-label="Next page"
-            onClick={() => {
-              const nextPage = Math.min(pageIndex + 1, numberOfPages - 1);
-              onPageSelect(nextPage);
-            }}
-            data-testid={
-              testId ? `${testId}-next-page` : "image-toolbar-next-page"
-            }
-          >
-            <BaseIcon source={Icons.ChevronDown} className="h-3.5 w-3.5" />
-          </button>
+          {renderPageNavigationButton
+            ? renderPageNavigationButton({
+                direction: "next",
+                disabled: nextDisabled,
+                restricted: nextRestricted,
+                button: nextButton,
+              })
+            : nextButton}
         </span>
       </div>
     </div>

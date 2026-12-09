@@ -9,7 +9,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { excludedPageMenuItems, type StructureMenuItem } from "../shared/menu";
+import {
+  excludedPageMenuItems,
+  MENU_CONTENT_CLASS_NAME,
+  SUBMENU_CONTENT_CLASS_NAME,
+  pageTargetChildren,
+  type StructureMenuItem,
+} from "../shared/menu";
+import { SharedMark } from "../shared/shared-mark";
 import { tid } from "../shared/test-id";
 import type {
   GridDragHandlers,
@@ -67,6 +74,7 @@ export const Cell = memo(function Cell({
   multiSelected,
   disabled,
   draggable,
+  describedBy,
   dragging,
   insertBefore,
   insertAfter,
@@ -96,6 +104,8 @@ export const Cell = memo(function Cell({
   disabled: boolean;
   /** 끌 수 있다(막히지 않았고 그 셀을 받을 콜백이 있다 — 격자가 정한다). */
   draggable: boolean;
+  /** 썸네일의 `aria-describedby`(복사 끌기 안내). */
+  describedBy?: string;
   /** 지금 끌고 있는 셀(흐리게). */
   dragging: boolean;
   /** drop 자리 표시(앞·뒤 세로 막대). */
@@ -119,6 +129,9 @@ export const Cell = memo(function Cell({
       : page.issue === "missing"
         ? labels.missing
         : null;
+  // 공유 표식은 오류 표시가 없을 때만 그린다.
+  const shared = !issue && page.shared === true;
+  const note = issue ?? (shared ? labels.shared : undefined);
   const menu = cellMenuItems({
     page,
     documentId,
@@ -184,12 +197,14 @@ export const Cell = memo(function Cell({
           ✓
         </span>
       ) : null}
+      {shared ? <SharedMark testId={tid(testId, "cell-shared")} /> : null}
     </>
   );
 
   return (
     <div
       data-page-grid-page={page.key}
+      data-shared={shared ? "true" : undefined}
       draggable={draggable}
       onDragStart={draggable ? onDragStart : undefined}
       onDragEnd={drag.end}
@@ -230,11 +245,12 @@ export const Cell = memo(function Cell({
       {click ? (
         <button
           type="button"
-          aria-label={issue ? `${name} · ${issue}` : name}
+          aria-label={note ? `${name} · ${note}` : name}
           aria-current={selected ? "true" : undefined}
           aria-pressed={multiSelected}
+          aria-describedby={describedBy}
           data-selected={multiSelected ? "true" : undefined}
-          title={issue ?? name}
+          title={note ?? name}
           onClick={event =>
             click(documentId, page.key, position, {
               shift: event.shiftKey,
@@ -251,10 +267,11 @@ export const Cell = memo(function Cell({
       ) : (
         <div
           role="img"
-          aria-label={issue ? `${name} · ${issue}` : name}
+          aria-label={note ? `${name} · ${note}` : name}
           aria-current={selected ? "true" : undefined}
+          aria-describedby={describedBy}
           data-selected={multiSelected ? "true" : undefined}
-          title={issue ?? name}
+          title={note ?? name}
           className={thumbnailClass(
             "relative flex items-center justify-center overflow-hidden rounded-md bg-muted",
           )}
@@ -320,7 +337,7 @@ function CellSplitButton({
 }
 
 /**
- * 셀 ⋯ 메뉴 항목. 문서 셀은 앞으로·뒤로·다른 문서로 ▸·이 페이지 앞에서 나누기·제외(필름스트립과
+ * 셀 ⋯ 메뉴 항목. 문서 셀은 앞으로·뒤로·다른 문서로 ▸·다른 문서에도 넣기 ▸·이 페이지 앞에서 나누기·제외(필름스트립과
  * 같은 콜백), 제외 칸 셀은 문서로 되돌리기 ▸(같은 그룹 문서 끝에)·새 문서로. 항목마다 콜백과 문구가
  * 함께 있을 때만 넣는다.
  */
@@ -368,6 +385,9 @@ function cellMenuItems({
       onSelect: () => reorder(documentId, page.key, position + 1),
     });
   }
+  const others = groupDocuments.filter(
+    ({ document }) => document.documentId !== documentId,
+  );
   const move = actions.onMovePage;
   const option = labels.documentOption;
   if (
@@ -380,19 +400,20 @@ function cellMenuItems({
       id: "move",
       label: labels.moveToDocument,
       empty: labels.noOtherDocument,
-      children: groupDocuments
-        .filter(({ document }) => document.documentId !== documentId)
-        .map(({ index, document }) => ({
-          id: document.documentId,
-          label: option(index + 1, document.label),
-          onSelect: () =>
-            move(
-              documentId,
-              page.key,
-              document.documentId,
-              document.pages.length,
-            ),
-        })),
+      children: pageTargetChildren(page.key, others, option, (to, at) =>
+        move(documentId, page.key, to, at),
+      ),
+    });
+  }
+  const copy = actions.onCopyPage;
+  if (copy && option && labels.copy && labels.noOtherDocument !== undefined) {
+    items.push({
+      id: "copy",
+      label: labels.copy.toDocument,
+      empty: labels.noOtherDocument,
+      children: pageTargetChildren(page.key, others, option, (to, at) =>
+        copy(documentId, page.key, to, at),
+      ),
     });
   }
   const split = actions.onSplit;
@@ -517,7 +538,7 @@ export function CellMenu({
           ⋯
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align}>
+      <DropdownMenuContent align={align} className={MENU_CONTENT_CLASS_NAME}>
         {items.map(item =>
           item.children ? (
             <DropdownMenuSub key={item.id}>
@@ -527,13 +548,14 @@ export function CellMenu({
               >
                 {item.label}
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+              <DropdownMenuSubContent className={SUBMENU_CONTENT_CLASS_NAME}>
                 {item.children.length === 0 ? (
                   <DropdownMenuItem disabled>{item.empty}</DropdownMenuItem>
                 ) : (
                   item.children.map(child => (
                     <DropdownMenuItem
                       key={child.id}
+                      disabled={child.disabled}
                       onSelect={child.onSelect}
                       data-testid={tid(testId, `${item.id}-select`)}
                     >

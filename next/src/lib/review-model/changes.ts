@@ -5,6 +5,7 @@ import {
 } from "./diff";
 import {
   addDocument,
+  copyPages,
   excludeDocument,
   excludePages,
   insertItem,
@@ -37,9 +38,12 @@ import {
 import { adoptAppliedVersions, type ImportUnit } from "./imports";
 import { jsonEquals, type JsonValue } from "./json";
 import {
+  allowsSharedPages,
   documentsOf,
   findDocument,
+  findLayout,
   findResult,
+  groupOf,
   linkedDocumentIds,
   results,
 } from "./layout";
@@ -187,6 +191,21 @@ export type ChangeDraft =
       readonly batchId?: string;
     }
   | {
+      /**
+       * `pages` 를 `from` 에 그대로 두고 다른 문서에도 넣는다(함께 가짐). 대상은 `move_pages` 와 같다
+       * (같은 그룹 문서의 `index` 또는 `afterDocumentId` 뒤 새 문서, `to.label` 없으면 원본 라벨).
+       * 그룹이 공유를 허용할 때만 적용된다.
+       */
+      readonly kind: "copy_pages";
+      readonly jobId: string;
+      readonly stepId: string | null;
+      readonly fromDocumentId: string;
+      readonly pages: readonly PageRef[];
+      readonly to: MoveTarget;
+      /** `move_pages` 의 `batchId` 와 같다. */
+      readonly batchId?: string;
+    }
+  | {
       readonly kind: "exclude_pages";
       readonly jobId: string;
       readonly stepId: string | null;
@@ -216,6 +235,8 @@ export type ChangeDraft =
       readonly stepId: string | null;
       readonly documentId: string;
       readonly sourceFiles: readonly SourceRange[];
+      /** `"share"` 면 다른 문서와 겹치는 페이지를 빼 오지 않고 함께 가진다. 없으면 옮기기. */
+      readonly overlap?: "share";
     }
   | {
       /** 지정한 범위로 새 문서를 만들어 보기 `index` 에 넣는다. */
@@ -227,6 +248,8 @@ export type ChangeDraft =
       readonly label: string | null;
       readonly sourceFiles: readonly SourceRange[];
       readonly index: number;
+      /** `set_page_ranges` 의 `overlap` 과 같다. */
+      readonly overlap?: "share";
     }
   | {
       /** `file_groups.excluded_documents` 에 넣는다(문서는 보기에 남는다). */
@@ -315,6 +338,10 @@ export function isValueEntry<T extends ChangeDraft>(
  * - 구조 통째 교체: `detail` 에 개수와 바뀐 수(라벨·범위·추가·삭제·순서, 그룹 설정은
  *   0/1), `structureDocuments` 에 라벨·범위가 바뀌었거나 추가·삭제된 문서(없으면 키가
  *   없다)가 붙고, 그 문서 id 가 `documentIds` 뒤에 붙는다.
+ * - `sharedWith`: 페이지 옮기기·넣기·되돌리기·범위 지정·새 문서가 이 변경으로 새로 만든 공유.
+ *   페이지를 새로 갖게 된 문서와 그 페이지를 함께 가진 제외 안 된 다른 문서(`documentId`·`label`,
+ *   적용 뒤 라벨)의 쌍이다. 적용 전에도 함께 가졌던 쌍(기계 결과의 겹침·앞 변경의 공유)은
+ *   넣지 않는다. 없으면 키 자체가 없다.
  * - `detail`: 종류별 추가 재료(개수 등).
  */
 export type ChangeDescription = {
@@ -348,6 +375,11 @@ export type ChangeDescription = {
     StructureDocumentChange,
     "stepId"
   >[];
+  readonly sharedWith?: readonly {
+    readonly page: PageRef;
+    readonly documentId: string;
+    readonly label: string | null;
+  }[];
   readonly detail?: Readonly<Record<string, string | number>>;
 };
 
@@ -402,7 +434,44 @@ export type ReviewSession = {
 // 적용
 // ---------------------------------------------------------------------------
 
-function applyToJob(job: ReviewJob, draft: ChangeDraft): EditResult {
+/**
+ * draft 가 고치는 그룹의 문서끼리 페이지를 함께 가질 수 있는가. 그룹은 원본·대상 문서의 그룹
+ * (새 문서는 draft 의 `groupId`)이다. 문서·그룹을 찾지 못하면 false.
+ */
+function draftAllowsSharedPages(
+  doc: ReviewDocument,
+  job: ReviewJob,
+  draft: ChangeDraft,
+): boolean {
+  let groupId: string | undefined;
+  if (draft.kind === "add_document") groupId = draft.groupId;
+  else if (draft.kind === "copy_pages") {
+    groupId = findDocument(job, draft.stepId, draft.fromDocumentId)?.group_id;
+  } else if (draft.kind === "set_page_ranges") {
+    groupId = findDocument(job, draft.stepId, draft.documentId)?.group_id;
+  }
+  const group = groupId === undefined ? null : groupOf(job, groupId);
+  return group !== null && allowsSharedPages(doc, group);
+}
+
+/** 공유 허용 여부가 필요한 draft(복사·함께 두기)인가. */
+function needsSharing(draft: ChangeDraft): boolean {
+  return (
+    draft.kind === "copy_pages" ||
+    ((draft.kind === "set_page_ranges" || draft.kind === "add_document") &&
+      draft.overlap === "share")
+  );
+}
+
+/**
+ * draft 하나를 Job 에 적용. `allowShared` 는 편집 연산이 Step 종류를 모르므로 문서(`doc`)에서 계산해
+ * 넘기는 값이다(`copy_pages`·`overlap: "share"` 만 쓴다).
+ */
+function applyToJob(
+  job: ReviewJob,
+  draft: ChangeDraft,
+  allowShared: boolean,
+): EditResult {
   switch (draft.kind) {
     case "set_value":
       return setValue(job, draft.resultId, draft.path, draft.value);
@@ -464,6 +533,15 @@ function applyToJob(job: ReviewJob, draft: ChangeDraft): EditResult {
         draft.pages,
         draft.to,
       );
+    case "copy_pages":
+      return copyPages(
+        job,
+        draft.stepId,
+        draft.fromDocumentId,
+        draft.pages,
+        draft.to,
+        allowShared,
+      );
     case "exclude_pages":
       return excludePages(job, draft.stepId, draft.fromDocumentId, draft.pages);
     case "restore_pages":
@@ -474,6 +552,8 @@ function applyToJob(job: ReviewJob, draft: ChangeDraft): EditResult {
         draft.stepId,
         draft.documentId,
         draft.sourceFiles,
+        draft.overlap ?? "move",
+        allowShared,
       );
     case "add_document":
       return addDocument(
@@ -484,6 +564,8 @@ function applyToJob(job: ReviewJob, draft: ChangeDraft): EditResult {
         draft.label,
         draft.sourceFiles,
         draft.index,
+        draft.overlap ?? "move",
+        allowShared,
       );
     case "exclude_document":
       return excludeDocument(job, draft.documentId);
@@ -510,7 +592,10 @@ export function applyEntry(
   const index = doc.jobs.findIndex(job => job.id === draft.jobId);
   const job = doc.jobs[index];
   if (!job) return { ok: false, reason: "target_missing" };
-  const outcome = applyToJob(job, draft);
+  const allowShared = needsSharing(draft)
+    ? draftAllowsSharedPages(doc, job, draft)
+    : false;
+  const outcome = applyToJob(job, draft, allowShared);
   if (!outcome.ok) return outcome;
   const jobs = [...doc.jobs];
   jobs[index] = outcome.job;
@@ -757,7 +842,8 @@ function describeReplaceStructure(
     excludedDocuments: draft.fileGroups.excluded_documents.length,
     excludedPages: safeSources(draft.fileGroups.excluded_pages).length,
   };
-  const outcome = job ? applyToJob(job, draft) : null;
+  // 구조 통째 교체는 공유 허용 여부를 쓰지 않는다.
+  const outcome = job ? applyToJob(job, draft, false) : null;
   if (!job || !outcome?.ok) {
     return {
       documentLabel: null,
@@ -798,8 +884,88 @@ function describeReplaceStructure(
   };
 }
 
+/** 보기 `stepId` 의 제외 안 된 문서들이 가진 페이지: pageKey → 페이지와 보유 문서 id. */
+function activeHolders(
+  job: ReviewJob,
+  stepId: string | null,
+): Map<string, { page: PageRef; holders: Set<string> }> {
+  const out = new Map<string, { page: PageRef; holders: Set<string> }>();
+  const layout = findLayout(job, stepId);
+  if (!layout) return out;
+  const excluded = new Set(job.file_groups?.excluded_documents ?? []);
+  for (const document of layout.content.documents) {
+    if (excluded.has(document.document_id)) continue;
+    for (const page of safePages(document)) {
+      const key = pageKey(page);
+      const slot = out.get(key) ?? { page, holders: new Set<string>() };
+      slot.holders.add(document.document_id);
+      out.set(key, slot);
+    }
+  }
+  return out;
+}
+
+/** 공유를 새로 만들 수 있는 구조 항목(구조 통째 교체는 강조하지 않는다). */
+const SHARING_KINDS: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
+  "copy_pages",
+  "move_pages",
+  "restore_pages",
+  "set_page_ranges",
+  "add_document",
+]);
+
+/**
+ * draft 를 적용했을 때 새로 생기는 공유(`ChangeDescription.sharedWith`). 페이지를 새로 갖게 된
+ * 문서마다 그 페이지를 함께 가진 다른 문서를 담는다(페이지·문서 쌍마다 한 번). 적용되지 않거나
+ * 새 공유가 없으면 `undefined`.
+ */
+function newlySharedPages(
+  doc: ReviewDocument,
+  job: ReviewJob,
+  draft: ChangeDraft & { readonly stepId: string | null },
+): ChangeDescription["sharedWith"] {
+  const outcome = applyEntry(doc, draft);
+  if (!outcome.ok) return undefined;
+  const after = outcome.job.jobs.find(item => item.id === draft.jobId);
+  if (!after) return undefined;
+  const before = activeHolders(job, draft.stepId);
+  const shared: NonNullable<ChangeDescription["sharedWith"]>[number][] = [];
+  const seen = new Set<string>();
+  for (const [key, { page, holders }] of activeHolders(after, draft.stepId)) {
+    if (holders.size < 2) continue;
+    const previous = before.get(key)?.holders;
+    for (const entrant of holders) {
+      if (previous?.has(entrant)) continue;
+      for (const other of holders) {
+        const pair = `${key}\u0000${other}`;
+        if (other === entrant || seen.has(pair)) continue;
+        seen.add(pair);
+        shared.push({
+          page,
+          documentId: other,
+          label: findDocument(after, draft.stepId, other)?.label ?? null,
+        });
+      }
+    }
+  }
+  return shared.length > 0 ? shared : undefined;
+}
+
 /** 적용 전 상태(`doc`)에서 draft 의 트레이 문구 재료를 만든다. */
 export function describeChange(
+  doc: ReviewDocument,
+  draft: ChangeDraft,
+): ChangeDescription {
+  const description = describeDraft(doc, draft);
+  if (!SHARING_KINDS.has(draft.kind) || !("stepId" in draft)) {
+    return description;
+  }
+  const job = doc.jobs.find(item => item.id === draft.jobId);
+  const sharedWith = job ? newlySharedPages(doc, job, draft) : undefined;
+  return sharedWith ? { ...description, sharedWith } : description;
+}
+
+function describeDraft(
   doc: ReviewDocument,
   draft: ChangeDraft,
 ): ChangeDescription {
@@ -865,7 +1031,8 @@ export function describeChange(
         documentIds: [draft.intoDocumentId, draft.fromDocumentId],
         otherDocumentLabel: labelOf(draft.stepId, draft.fromDocumentId),
       };
-    case "move_pages": {
+    case "move_pages":
+    case "copy_pages": {
       const pages = safePages(documentOf(draft.stepId, draft.fromDocumentId));
       const targetId =
         "documentId" in draft.to ? draft.to.documentId : draft.to.newDocumentId;
@@ -912,6 +1079,7 @@ export function describeChange(
               draft.stepId,
               draft.documentId,
               draft.sourceFiles,
+              draft.overlap ?? "move",
             )
           : null;
       return {
@@ -930,7 +1098,13 @@ export function describeChange(
     }
     case "add_document": {
       const report = job
-        ? previewPageTake(job, draft.stepId, null, draft.sourceFiles)
+        ? previewPageTake(
+            job,
+            draft.stepId,
+            null,
+            draft.sourceFiles,
+            draft.overlap ?? "move",
+          )
         : null;
       return {
         documentLabel: draft.label,
@@ -1313,6 +1487,11 @@ function pageSetChangedDocuments(entry: ChangeEntry): readonly string[] {
         ? []
         : [entry.fromDocumentId, target];
     }
+    case "copy_pages":
+      // 원본은 그대로이고 대상만 페이지가 늘어난다.
+      return [
+        "documentId" in entry.to ? entry.to.documentId : entry.to.newDocumentId,
+      ];
     case "split_document":
       return [entry.documentId, entry.newDocumentId];
     case "merge_documents":

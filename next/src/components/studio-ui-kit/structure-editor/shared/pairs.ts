@@ -59,6 +59,12 @@ export const STRUCTURE_EDIT_PAIRS: readonly StructureEditPair[] = [
     menu: "page",
   },
   {
+    id: "page-copy",
+    callbacks: ["onCopyPage"],
+    labels: BOTH(["copy", "documentOption", "noOtherDocument"]),
+    menu: "page",
+  },
+  {
     id: "page-split",
     callbacks: ["onSplit"],
     labels: { pageGrid: ["splitBefore"] },

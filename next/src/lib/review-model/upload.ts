@@ -128,7 +128,7 @@ export function buildUploadBody(
     changedResultIds.push(...changed);
     if (structure) {
       structureChangedJobIds.push(job.id);
-      issues.push(...validateStructure(job, current));
+      issues.push(...validateStructure(job, current, { baseJob: original }));
     }
     issues.push(...validateValues(current, job, changed));
     includedJobIds.push(job.id);

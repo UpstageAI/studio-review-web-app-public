@@ -9,7 +9,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import type { StructureMenuItem } from "../shared/menu";
+import {
+  MENU_CONTENT_CLASS_NAME,
+  SUBMENU_CONTENT_CLASS_NAME,
+  type StructureMenuItem,
+} from "../shared/menu";
+import { SharedMark } from "../shared/shared-mark";
 import { tid } from "../shared/test-id";
 import type { FilmstripLabels } from "./filmstrip";
 import type { StructurePage } from "../shared/types";
@@ -26,6 +31,7 @@ export function Thumbnail({
   insertAfter,
   disabled,
   draggable,
+  describedBy,
   labels,
   testId,
   onClick,
@@ -41,6 +47,8 @@ export function Thumbnail({
   disabled: boolean;
   /** 끌어서 옮길 수 있나(받을 콜백이 있을 때). `disabled` 면 끌 수 없다. */
   draggable: boolean;
+  /** 썸네일의 `aria-describedby`(복사 끌기 안내). */
+  describedBy?: string;
   labels: FilmstripLabels;
   testId?: string;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -55,8 +63,13 @@ export function Thumbnail({
       : page.issue === "missing"
         ? labels.missing
         : null;
-  const label = issue ? `${name} · ${issue}` : name;
+  // 공유 표식은 오류 표시가 없을 때만 그린다.
+  const shared = !issue && page.shared === true;
+  const sharedText = shared ? labels.shared : undefined;
+  const note = issue ?? sharedText;
+  const label = note ? `${name} · ${note}` : name;
   const canDrag = draggable && !disabled;
+  const describedById = canDrag ? describedBy : undefined;
   const menuName = menu.length > 0 ? labels.pageMenu?.(page) : undefined;
   const frame =
     page.issue === "missing"
@@ -85,6 +98,7 @@ export function Thumbnail({
   return (
     <div
       data-filmstrip-page={page.key}
+      data-shared={shared ? "true" : undefined}
       draggable={canDrag}
       onDragStart={canDrag ? onDragStart : undefined}
       onDragEnd={canDrag ? onDragEnd : undefined}
@@ -110,28 +124,38 @@ export function Thumbnail({
           type="button"
           aria-label={label}
           aria-current={selected ? "true" : undefined}
-          title={issue ?? name}
+          aria-describedby={describedById}
+          title={note ?? name}
           onClick={onClick}
           data-testid={tid(testId, "thumbnail-select")}
           className={cn(
             "flex h-20 w-16 cursor-pointer items-center justify-center overflow-hidden rounded-md bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-hidden",
             frame,
+            shared && "relative",
           )}
         >
           {image}
+          {shared ? (
+            <SharedMark testId={tid(testId, "thumbnail-shared")} />
+          ) : null}
         </button>
       ) : (
         <div
           role="img"
           aria-label={label}
           aria-current={selected ? "true" : undefined}
-          title={issue ?? name}
+          aria-describedby={describedById}
+          title={note ?? name}
           className={cn(
             "flex h-20 w-16 items-center justify-center overflow-hidden rounded-md bg-muted",
             frame,
+            shared && "relative",
           )}
         >
           {image}
+          {shared ? (
+            <SharedMark testId={tid(testId, "thumbnail-shared")} />
+          ) : null}
         </div>
       )}
       <div className="flex w-full min-w-0 items-center gap-0.5">
@@ -150,7 +174,10 @@ export function Thumbnail({
                 ⋯
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
+            <DropdownMenuContent
+              align="start"
+              className={MENU_CONTENT_CLASS_NAME}
+            >
               {menu.map(item =>
                 item.children ? (
                   <DropdownMenuSub key={item.id}>
@@ -160,7 +187,9 @@ export function Thumbnail({
                     >
                       {item.label}
                     </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent>
+                    <DropdownMenuSubContent
+                      className={SUBMENU_CONTENT_CLASS_NAME}
+                    >
                       {item.children.length === 0 ? (
                         <DropdownMenuItem disabled>
                           {item.empty}
@@ -169,6 +198,7 @@ export function Thumbnail({
                         item.children.map(child => (
                           <DropdownMenuItem
                             key={child.id}
+                            disabled={child.disabled}
                             onSelect={child.onSelect}
                             data-testid={tid(
                               testId,

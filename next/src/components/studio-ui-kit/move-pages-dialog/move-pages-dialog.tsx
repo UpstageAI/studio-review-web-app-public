@@ -43,19 +43,42 @@ export type MovePagesSource =
   | { kind: "range"; pageCount: number; currentIndex: number }
   | { kind: "selection"; count: number; summary: string };
 
-/** 제출 요청. `kind` 는 출처의 `kind` 와 같고, `range` 는 출처가 `range` 일 때만 있다(1-based, 양끝 포함). */
+/** 옮기기(원본 문서에서 뺌) · 함께 두기(원본 문서에도 남김 — 다른 문서에도 넣기). */
+export type MovePagesMode = "move" | "copy";
+
+/**
+ * 제출 요청. `kind` 는 출처의 `kind` 와 같고, `range` 는 출처가 `range` 일 때만 있다(1-based, 양끝 포함).
+ * `mode` 는 `allowCopy` 일 때만 있다(없으면 옮기기).
+ */
 export type MovePagesRequest =
   | {
       kind: "range";
       range: { from: number; to: number };
       destination: MovePagesDestination;
+      mode?: MovePagesMode;
     }
-  | { kind: "selection"; destination: MovePagesDestination };
+  | {
+      kind: "selection";
+      destination: MovePagesDestination;
+      mode?: MovePagesMode;
+    };
 
 /** 제출 결과. 실패면 `message` 를 오류 줄에 보이고 닫지 않는다. */
 export type MovePagesResult = { ok: true } | { ok: false; message: string };
 
 type PositionChoice = "end" | "start" | "before";
+
+/** 옮기기 · 함께 두기 선택 문구. `allowCopy` 와 함께 넘긴다. */
+export interface MovePagesModeLabels {
+  /** 선택 묶음 이름 */
+  legend: string;
+  /** "옮기기" */
+  move: string;
+  /** "함께 두기" */
+  copy: string;
+  /** 함께 두기를 골랐을 때 제출 버튼. 없으면 `labels.move` 를 쓴다. */
+  submitCopy?: string;
+}
 
 /** 페이지 옮기기 대화 상자 문구. 번호는 전부 1-based. */
 export interface MovePagesDialogLabels {
@@ -85,6 +108,8 @@ export interface MovePagesDialogLabels {
   targetMissing: string;
   cancel: string;
   move: string;
+  /** 옮기기 · 함께 두기 선택. `allowCopy` 와 함께 넘긴다. 없으면 선택을 그리지 않는다. */
+  mode?: MovePagesModeLabels;
 }
 
 export interface MovePagesDialogProps {
@@ -103,6 +128,13 @@ export interface MovePagesDialogProps {
   onMove: (request: MovePagesRequest) => MovePagesResult;
   /** 자유 입력 라벨의 `maxLength`. 없으면 속성을 두지 않는다. */
   labelMaxLength?: number;
+  /**
+   * 함께 두기(다른 문서에도 넣기)를 고를 수 있다. 켜면 `labels.mode` 가 있을 때 옮기기 · 함께 두기 선택을
+   * 그리고, 요청에 `mode` 를 채운다. 대상 목록·새 문서 대상은 그대로다.
+   */
+  allowCopy?: boolean;
+  /** 열 때 고른 방식. `allowCopy` 일 때만 쓴다. 기본 `"move"`. */
+  defaultMode?: MovePagesMode;
   labels: MovePagesDialogLabels;
   /** 루트 testid. 하위 접미는 Core README "DOM 계약". 없으면 testid 를 붙이지 않는다. */
   testId?: string;
@@ -116,7 +148,7 @@ const NO_LABEL = "\u0000none";
 /**
  * 페이지를 다른 문서로 옮기거나, 라벨을 정한 새 문서로 분리하는 대화 상자. 출처가 `range` 면
  * 페이지 범위를 고르고, `selection` 이면 이미 고른 페이지의 요약을 보인다. 다른 문서가 없어도
- * 새 문서는 늘 고를 수 있다.
+ * 새 문서는 늘 고를 수 있다. `allowCopy` 면 원본 문서에도 남기는 "함께 두기"를 고를 수 있다.
  */
 export function MovePagesDialog({
   open,
@@ -162,6 +194,8 @@ function MovePagesForm({
   source,
   onMove,
   labelMaxLength,
+  allowCopy = false,
+  defaultMode = "move",
   labels,
   testId,
   onClose,
@@ -176,6 +210,7 @@ function MovePagesForm({
   const beforeId = useId();
   const errorId = useId();
   const radioName = useId();
+  const modeName = useId();
   const [fromText, setFromText] = useState(String(currentIndex + 1));
   const [toText, setToText] = useState(String(currentIndex + 1));
   const [targetDocumentId, setTargetDocumentId] = useState(
@@ -188,6 +223,9 @@ function MovePagesForm({
   const [position, setPosition] = useState<PositionChoice>("end");
   const [beforeText, setBeforeText] = useState("1");
   const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<MovePagesMode>(defaultMode);
+  const modeLabels = allowCopy ? labels.mode : undefined;
+  const copying = allowCopy && mode === "copy";
 
   const toNewDocument = targetDocumentId === NEW_DOCUMENT;
   const target = targets.find(item => item.documentId === targetDocumentId);
@@ -243,10 +281,11 @@ function MovePagesForm({
         position: where,
       };
     }
+    const how = allowCopy ? { mode } : null;
     const outcome = onMove(
       range
-        ? { kind: "range", range, destination }
-        : { kind: "selection", destination },
+        ? { kind: "range", range, destination, ...how }
+        : { kind: "selection", destination, ...how },
     );
     if (outcome.ok) {
       onClose();
@@ -302,6 +341,32 @@ function MovePagesForm({
           {numberField(toId, labels.to, toText, setToText, "input-to")}
         </div>
       )}
+      {modeLabels ? (
+        <fieldset className="flex min-w-0 flex-col gap-1.5">
+          <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
+            {modeLabels.legend}
+          </legend>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            {(["move", "copy"] as const).map(choice => (
+              <label key={choice} className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name={modeName}
+                  value={choice}
+                  checked={mode === choice}
+                  onChange={() => {
+                    setMode(choice);
+                    setError(null);
+                  }}
+                  className="accent-primary"
+                  data-testid={tid(testId, `radio-mode-${choice}`)}
+                />
+                {modeLabels[choice]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ) : null}
       <div className="flex flex-col gap-1.5">
         <label
           htmlFor={targetId}
@@ -456,7 +521,7 @@ function MovePagesForm({
           {labels.cancel}
         </Button>
         <Button type="submit" data-testid={tid(testId, "button-move")}>
-          {labels.move}
+          {copying ? (labels.mode?.submitCopy ?? labels.move) : labels.move}
         </Button>
       </DialogFooter>
     </form>

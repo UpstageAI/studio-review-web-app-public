@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   addDocument,
+  copyPages,
   excludeDocument,
   excludePages,
+  mergeDocuments,
   movePages,
+  previewPageTake,
   restoreDocument,
   restorePages,
   setLabel,
@@ -14,10 +17,10 @@ import {
 } from "../edits";
 import { findDocument, findLayout } from "../layout";
 import { readReviewDocument } from "../normalize";
-import { flattenPages, pageKey } from "../pages";
+import { flattenPages, flattenSources, pageKey } from "../pages";
 import type { PageRef, ReviewJob, SourceRange } from "../types";
 import { validateStructure } from "../validate";
-import { singleJob, twoGroupDoc } from "./fixtures/builders";
+import { sharedPagesDoc, singleJob, twoGroupDoc } from "./fixtures/builders";
 import { MULTI_LAYOUT, NO_LOOKUPS } from "./fixtures/fixtures";
 
 const S = "st_classify";
@@ -459,5 +462,289 @@ describe("setLabel — 빈 라벨", () => {
   it("앞뒤 공백이 있는 라벨은 그대로", () => {
     const next = ok(setLabel(job, S, "doc_1", " memo "));
     expect(findDocument(next, S, "doc_1")!.label).toBe(" memo ");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 페이지 공유 — 복사·함께 두기와 공유 페이지의 옮기기·제외·되돌리기·합치기
+// ---------------------------------------------------------------------------
+
+describe("페이지 공유 편집", () => {
+  const sp = (page: number): PageRef => ({ file_ref: "job_S#0", page });
+  const sSrc = (...ranges: [number, number][]): SourceRange[] => [
+    { file_ref: "job_S#0", page_ranges: ranges },
+  ];
+  /** 겹침 없는 Classify Job: doc_1=[1], doc_2=[2], doc_3=[3]. */
+  const plain = (classify = true) =>
+    sharedPagesDoc({
+      classify,
+      ranges: [
+        [1, 1],
+        [2, 2],
+        [3, 3],
+      ],
+    });
+  /** 기계 결과부터 2 쪽을 doc_1·doc_2 가 함께 가진 Classify Job: doc_1=[1,2], doc_2=[2], doc_3=[3]. */
+  const shared = () =>
+    sharedPagesDoc({
+      ranges: [
+        [1, 2],
+        [2, 2],
+        [3, 3],
+      ],
+    });
+  const docPages = (job: ReviewJob, documentId: string): number[] => {
+    const document = findDocument(job, S, documentId);
+    return document ? flattenPages(document).map(page => page.page) : [];
+  };
+  const excludedOf = (job: ReviewJob): number[] =>
+    flattenSources(job.file_groups!.excluded_pages).map(page => page.page);
+  const ids = (job: ReviewJob): string[] =>
+    findLayout(job, S)!.content.documents.map(d => d.document_id);
+
+  describe("copyPages", () => {
+    it("원본에 두고 대상 문서의 index 에 넣는다 — 공유가 검증 오류가 아니다", () => {
+      const doc = plain();
+      const next = ok(
+        copyPages(
+          doc.jobs[0]!,
+          S,
+          "doc_1",
+          [sp(1)],
+          { documentId: "doc_3", index: 0 },
+          true,
+        ),
+      );
+      expect(docPages(next, "doc_1")).toEqual([1]);
+      expect(docPages(next, "doc_3")).toEqual([1, 3]);
+      expect(validateStructure(next, doc)).toEqual([]);
+    });
+
+    it("새 문서 대상: 원본 뒤에 원본 라벨(또는 to.label)로 만든다", () => {
+      const job = plain().jobs[0]!;
+      const next = ok(
+        copyPages(
+          job,
+          S,
+          "doc_2",
+          [sp(2)],
+          { newDocumentId: NEW_ID, afterDocumentId: "doc_2" },
+          true,
+        ),
+      );
+      expect(ids(next)).toEqual(["doc_1", "doc_2", NEW_ID, "doc_3"]);
+      expect(docPages(next, "doc_2")).toEqual([2]);
+      expect(docPages(next, NEW_ID)).toEqual([2]);
+      expect(findDocument(next, S, NEW_ID)!.label).toBe("label_2");
+      const labeled = ok(
+        copyPages(
+          job,
+          S,
+          "doc_2",
+          [sp(2)],
+          { newDocumentId: NEW_ID, afterDocumentId: "doc_3", label: null },
+          true,
+        ),
+      );
+      expect(ids(labeled)).toEqual(["doc_1", "doc_2", "doc_3", NEW_ID]);
+      expect(findDocument(labeled, S, NEW_ID)!.label).toBeNull();
+    });
+
+    it("공유를 허용하지 않으면 shared_pages_not_allowed", () => {
+      const job = plain(false).jobs[0]!;
+      expect(
+        copyPages(
+          job,
+          null,
+          "doc_1",
+          [sp(1)],
+          { documentId: "doc_2", index: 0 },
+          false,
+        ),
+      ).toEqual({ ok: false, reason: "shared_pages_not_allowed" });
+    });
+
+    it("같은 문서·대상이 이미 가진 페이지는 page_already_in_target", () => {
+      const job = shared().jobs[0]!;
+      expect(
+        copyPages(
+          job,
+          S,
+          "doc_1",
+          [sp(1)],
+          { documentId: "doc_1", index: 0 },
+          true,
+        ),
+      ).toEqual({ ok: false, reason: "page_already_in_target" });
+      expect(
+        copyPages(
+          job,
+          S,
+          "doc_1",
+          [sp(1), sp(2)],
+          { documentId: "doc_2", index: 0 },
+          true,
+        ),
+      ).toEqual({ ok: false, reason: "page_already_in_target" });
+    });
+
+    it("다른 그룹으로는 group_mismatch, 원본에 없는 페이지는 page_not_in_document", () => {
+      const job = twoGroupDoc().jobs[0]!;
+      expect(
+        copyPages(
+          job,
+          S,
+          "doc_a",
+          [p(0, 1, "job_G")],
+          { documentId: "doc_b", index: 0 },
+          true,
+        ),
+      ).toEqual({ ok: false, reason: "group_mismatch" });
+      expect(
+        copyPages(
+          plain().jobs[0]!,
+          S,
+          "doc_1",
+          [sp(2)],
+          { documentId: "doc_3", index: 0 },
+          true,
+        ),
+      ).toEqual({ ok: false, reason: "page_not_in_document" });
+    });
+  });
+
+  it("movePages: 대상이 이미 가진 페이지면 page_already_in_target, 새 문서·안 가진 문서는 그대로 옮긴다", () => {
+    const job = shared().jobs[0]!;
+    expect(
+      movePages(job, S, "doc_1", [sp(2)], { documentId: "doc_2", index: 0 }),
+    ).toEqual({ ok: false, reason: "page_already_in_target" });
+    const moved = ok(
+      movePages(job, S, "doc_1", [sp(2)], { documentId: "doc_3", index: 0 }),
+    );
+    expect(docPages(moved, "doc_1")).toEqual([1]);
+    expect(docPages(moved, "doc_2")).toEqual([2]);
+    expect(docPages(moved, "doc_3")).toEqual([2, 3]);
+    const created = ok(
+      movePages(job, S, "doc_1", [sp(2)], {
+        newDocumentId: NEW_ID,
+        afterDocumentId: "doc_1",
+      }),
+    );
+    expect(docPages(created, NEW_ID)).toEqual([2]);
+    expect(docPages(created, "doc_2")).toEqual([2]);
+  });
+
+  it("excludePages: 다른 문서도 가진 페이지는 그 문서에서만 빼고, 마지막 문서에서 빼면 제외 목록으로 간다", () => {
+    const doc = shared();
+    const first = ok(excludePages(doc.jobs[0]!, S, "doc_2", [sp(2)]));
+    expect(ids(first)).toEqual(["doc_1", "doc_3"]);
+    expect(docPages(first, "doc_1")).toEqual([1, 2]);
+    expect(excludedOf(first)).toEqual([]);
+    const last = ok(excludePages(first, S, "doc_1", [sp(2)]));
+    expect(docPages(last, "doc_1")).toEqual([1]);
+    expect(excludedOf(last)).toEqual([2]);
+    expect(validateStructure(last, doc)).toEqual([]);
+  });
+
+  it("excludePages: 함께 가진 문서가 제외 문서면 지금처럼 제외 목록으로 간다", () => {
+    const doc = sharedPagesDoc({
+      ranges: [
+        [1, 2],
+        [2, 2],
+        [3, 3],
+      ],
+      excludedDocuments: ["doc_2"],
+    });
+    const next = ok(excludePages(doc.jobs[0]!, S, "doc_1", [sp(2)]));
+    expect(docPages(next, "doc_1")).toEqual([1]);
+    expect(excludedOf(next)).toEqual([2]);
+  });
+
+  it("restorePages: 대상 문서가 이미 가진 페이지면 page_already_in_target", () => {
+    const base = ok(excludePages(plain().jobs[0]!, S, "doc_1", [sp(1)]));
+    // 편집 연산을 거치지 않고 doc_2 가 제외한 1 쪽도 갖게 만든다(오류 상태).
+    const overlapped = withSources(base, "doc_2", sSrc([1, 2]));
+    expect(
+      restorePages(overlapped, S, [sp(1)], { documentId: "doc_2", index: 0 }),
+    ).toEqual({ ok: false, reason: "page_already_in_target" });
+    const restored = ok(
+      restorePages(overlapped, S, [sp(1)], { documentId: "doc_3", index: 0 }),
+    );
+    expect(docPages(restored, "doc_3")).toEqual([1, 3]);
+  });
+
+  it("mergeDocuments: 두 문서가 함께 가진 페이지는 한 번만 둔다(into 의 자리)", () => {
+    const job = shared().jobs[0]!;
+    const next = ok(mergeDocuments(job, S, "doc_2", "doc_1"));
+    expect(ids(next)).toEqual(["doc_2", "doc_3"]);
+    expect(docPages(next, "doc_2")).toEqual([2, 1]);
+  });
+
+  describe("overlap: share", () => {
+    it("setPageRanges: 다른 문서에서 빼지 않고 제외 목록에서만 빼 온다", () => {
+      const doc = plain();
+      const withExcluded = ok(excludePages(doc.jobs[0]!, S, "doc_3", [sp(3)]));
+      const next = ok(
+        setPageRanges(withExcluded, S, "doc_1", sSrc([1, 3]), "share", true),
+      );
+      expect(docPages(next, "doc_1")).toEqual([1, 2, 3]);
+      expect(docPages(next, "doc_2")).toEqual([2]);
+      expect(excludedOf(next)).toEqual([]);
+      expect(validateStructure(next, doc)).toEqual([]);
+      // 기본(옮기기)은 지금처럼 다른 문서에서 빼 온다.
+      const moved = ok(setPageRanges(withExcluded, S, "doc_1", sSrc([1, 3])));
+      expect(ids(moved)).toEqual(["doc_1"]);
+    });
+
+    it("addDocument: 다른 문서에 그대로 두고 새 문서에도 넣는다", () => {
+      const job = plain().jobs[0]!;
+      const next = ok(
+        addDocument(
+          job,
+          S,
+          NEW_ID,
+          "grp_1",
+          null,
+          sSrc([2, 3]),
+          3,
+          "share",
+          true,
+        ),
+      );
+      expect(ids(next)).toEqual(["doc_1", "doc_2", "doc_3", NEW_ID]);
+      expect(docPages(next, NEW_ID)).toEqual([2, 3]);
+      expect(docPages(next, "doc_2")).toEqual([2]);
+      expect(docPages(next, "doc_3")).toEqual([3]);
+    });
+
+    it("공유를 허용하지 않으면 shared_pages_not_allowed, 옮기기는 지금과 같다", () => {
+      const job = plain(false).jobs[0]!;
+      expect(
+        setPageRanges(job, null, "doc_1", sSrc([1, 2]), "share", false),
+      ).toEqual({ ok: false, reason: "shared_pages_not_allowed" });
+      expect(
+        addDocument(job, null, NEW_ID, "grp_1", null, sSrc([2, 2]), 0, "share"),
+      ).toEqual({ ok: false, reason: "shared_pages_not_allowed" });
+      const moved = ok(setPageRanges(job, null, "doc_1", sSrc([1, 2])));
+      const layout = findLayout(moved, null)!;
+      expect(layout.content.documents.map(d => d.document_id)).toEqual([
+        "doc_1",
+        "doc_3",
+      ]);
+    });
+
+    it("previewPageTake: share 면 다른 문서에서 가져오지 않고 제외 목록만 센다", () => {
+      const withExcluded = ok(
+        excludePages(plain().jobs[0]!, S, "doc_3", [sp(3)]),
+      );
+      expect(
+        previewPageTake(withExcluded, S, "doc_1", sSrc([1, 3]), "share"),
+      ).toEqual({ taken: [], removed: [], fromExcluded: 1 });
+      expect(previewPageTake(withExcluded, S, "doc_1", sSrc([1, 3]))).toEqual({
+        taken: [{ documentId: "doc_2", count: 1 }],
+        removed: ["doc_2"],
+        fromExcluded: 1,
+      });
+    });
   });
 });

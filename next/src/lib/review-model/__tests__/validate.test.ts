@@ -15,6 +15,7 @@ import {
   validateStructure,
   validateValues,
 } from "../validate";
+import { sharedPagesDoc } from "./fixtures/builders";
 import { MULTI_LAYOUT, NO_LOOKUPS, SINGLE_JOB } from "./fixtures/fixtures";
 
 type Raw = JsonObject;
@@ -40,6 +41,11 @@ function fileGroups(job: Raw): Raw {
 
 function resultContent(job: Raw, id: string): Raw {
   return (job.output as Raw[]).find(item => item.id === id)!.content as Raw;
+}
+
+/** 문서를 다시 JSON 텍스트로(`edited` 에 넘기려고). */
+function stringifyDoc(doc: ReviewDocument): string {
+  return JSON.stringify(doc);
 }
 
 const codes = (issues: readonly { code: string }[]) =>
@@ -97,12 +103,14 @@ describe("커버리지", () => {
     expect(hasBlockingIssues(issues)).toBe(false);
   });
 
-  it("두 문서가 같은 페이지 → duplicate_review_page(문서 id 들)", () => {
+  it("doc 없이 보면 두 문서가 같은 페이지 → duplicate_review_page(문서 id 들)", () => {
     const doc = edited(SINGLE_JOB, job => {
       documentsOf(job)[2]!.source_files = [
         { file_ref: "job_A#1", page_ranges: [[1, 2]] },
       ];
     });
+    // Classify 보기지만 doc 이 없으면 Step 종류를 모르므로 엄격하게 본다.
+    expect(validateStructure(doc.jobs[0]!, doc)).toEqual([]);
     const issues = validateStructure(doc.jobs[0]!);
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({
@@ -540,6 +548,243 @@ describe("duplicate_review_page 와 page_overlap", () => {
       ];
     });
     expect(validateStructure(doc.jobs[0]!)).toEqual([]);
+  });
+});
+
+describe("Classify 로 나눈 문서끼리 페이지 공유", () => {
+  it("[1,2]·[2,3] Classify 묶음은 이슈 없음", () => {
+    const doc = sharedPagesDoc();
+    expect(validateJob(doc, doc.jobs[0]!)).toEqual([]);
+  });
+
+  it("같은 모양의 Classify 없는 묶음(null 보기)은 duplicate_review_page", () => {
+    const doc = sharedPagesDoc({ classify: false });
+    const issues = validateJob(doc, doc.jobs[0]!);
+    expect(issues).toMatchObject([
+      {
+        code: "duplicate_review_page",
+        severity: "error",
+        where: {
+          kind: "page",
+          stepId: null,
+          page: { file_ref: "job_S#0", page: 2 },
+          documentIds: ["doc_1", "doc_2"],
+        },
+      },
+    ]);
+  });
+
+  it("Classify 가 아닌 layout_step_id 그룹도 공유를 허용하지 않는다", () => {
+    const doc = edited(stringifyDoc(sharedPagesDoc()), job => {
+      ((fileGroups(job).groups as Raw[])[0] as Raw).layout_step_id = "st_parse";
+      ((job.output as Raw[])[0] as Raw).step_id = "st_parse";
+    });
+    expect(codes(validateJob(doc, doc.jobs[0]!)).sort()).toEqual([
+      "duplicate_review_page",
+      "review_step_unavailable",
+    ]);
+  });
+
+  it("공유 허용 그룹에서도 한 문서 안 반복은 duplicate_review_page", () => {
+    const doc = edited(stringifyDoc(sharedPagesDoc()), job => {
+      documentsOf(job)[0]!.source_files = [
+        {
+          file_ref: "job_S#0",
+          page_ranges: [
+            [1, 2],
+            [2, 2],
+          ],
+        },
+      ];
+    });
+    expect(codes(validateJob(doc, doc.jobs[0]!))).toEqual([
+      "duplicate_review_page",
+    ]);
+  });
+
+  it("공유 허용 그룹에서도 제외 페이지와 겹치면 page_overlap", () => {
+    const doc = edited(stringifyDoc(sharedPagesDoc()), job => {
+      fileGroups(job).excluded_pages = [
+        { file_ref: "job_S#0", page_ranges: [[2, 2]] },
+      ];
+    });
+    expect(codes(validateJob(doc, doc.jobs[0]!))).toEqual(["page_overlap"]);
+  });
+
+  it("공유는 빠진 페이지를 메우지도 만들지도 않는다", () => {
+    const gap = sharedPagesDoc({
+      numPages: 4,
+      ranges: [
+        [1, 2],
+        [2, 3],
+      ],
+    });
+    expect(validateJob(gap, gap.jobs[0]!)).toMatchObject([
+      {
+        code: "page_missing",
+        where: { kind: "page", page: { file_ref: "job_S#0", page: 4 } },
+      },
+    ]);
+    const covered = sharedPagesDoc({
+      numPages: 4,
+      ranges: [
+        [1, 3],
+        [2, 4],
+      ],
+    });
+    expect(validateJob(covered, covered.jobs[0]!)).toEqual([]);
+  });
+});
+
+describe("identical_review_pages", () => {
+  const same = () =>
+    sharedPagesDoc({
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [1, 2],
+      ],
+    });
+
+  it("편집으로 새로 생긴 같은 페이지 문서 쌍은 두 문서 각각 오류", () => {
+    const base = sharedPagesDoc({
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [2, 2],
+      ],
+    });
+    const doc = same();
+    const issues = validateJob(doc, doc.jobs[0]!, { baseJob: base.jobs[0]! });
+    expect(issues).toEqual([
+      {
+        code: "identical_review_pages",
+        severity: "error",
+        jobId: "job_S",
+        where: {
+          kind: "document",
+          stepId: "st_classify",
+          documentId: "doc_1",
+        },
+        detail: { otherDocumentId: "doc_2" },
+      },
+      {
+        code: "identical_review_pages",
+        severity: "error",
+        jobId: "job_S",
+        where: {
+          kind: "document",
+          stepId: "st_classify",
+          documentId: "doc_2",
+        },
+        detail: { otherDocumentId: "doc_1" },
+      },
+    ]);
+    expect(hasBlockingIssues(issues)).toBe(true);
+    // baseJob 이 없으면 예외 판단 없이 오류다.
+    expect(codes(validateStructure(doc.jobs[0]!, doc))).toEqual([
+      "identical_review_pages",
+      "identical_review_pages",
+    ]);
+  });
+
+  it("baseJob 에서 이미 같았던 쌍은 오류가 아니다", () => {
+    const doc = same();
+    expect(validateJob(doc, doc.jobs[0]!, { baseJob: doc.jobs[0]! })).toEqual(
+      [],
+    );
+    // 범위 표기가 달라도 페이지 집합이 같으면 같은 쌍이다.
+    const split = edited(stringifyDoc(same()), job => {
+      documentsOf(job)[1]!.source_files = [
+        {
+          file_ref: "job_S#0",
+          page_ranges: [
+            [2, 2],
+            [1, 1],
+          ],
+        },
+      ];
+    });
+    expect(
+      validateJob(split, split.jobs[0]!, { baseJob: doc.jobs[0]! }),
+    ).toEqual([]);
+  });
+
+  it("셋째 문서가 새로 같아지면 base 에서 같았던 쌍이 있어도 오류", () => {
+    const base = sharedPagesDoc({
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [1, 2],
+        [2, 2],
+      ],
+    });
+    const doc = sharedPagesDoc({
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [1, 2],
+        [1, 2],
+      ],
+    });
+    expect(
+      codes(validateJob(doc, doc.jobs[0]!, { baseJob: base.jobs[0]! })),
+    ).toEqual([
+      "identical_review_pages",
+      "identical_review_pages",
+      "identical_review_pages",
+    ]);
+  });
+
+  it("제외 문서는 대상이 아니다", () => {
+    const doc = sharedPagesDoc({
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [1, 2],
+      ],
+      excludedDocuments: ["doc_2"],
+    });
+    expect(validateJob(doc, doc.jobs[0]!)).toEqual([]);
+  });
+
+  it("다른 보기(Step)의 두 문서는 대상이 아니다", () => {
+    const doc = edited(stringifyDoc(sharedPagesDoc()), (job, root) => {
+      (root.steps as Raw).st_classify_2 = {
+        config_id: "cfg_1",
+        name: "분류 2",
+        type: "document-classify",
+      };
+      (job.output as Raw[]).push({
+        step_id: "st_classify_2",
+        base_version: 1,
+        content: {
+          documents: [
+            {
+              document_id: "doc_9",
+              group_id: "grp_1",
+              label: "label_9",
+              source_files: [{ file_ref: "job_S#0", page_ranges: [[1, 2]] }],
+            },
+          ],
+        },
+      });
+    });
+    expect(validateJob(doc, doc.jobs[0]!)).toEqual([]);
+  });
+
+  it("Classify 없는 묶음(null 보기)은 대상이 아니고 duplicate_review_page 로 막힌다", () => {
+    const doc = sharedPagesDoc({
+      classify: false,
+      numPages: 2,
+      ranges: [
+        [1, 2],
+        [1, 2],
+      ],
+    });
+    const found = codes(validateJob(doc, doc.jobs[0]!));
+    expect(found).not.toContain("identical_review_pages");
+    expect(found).toContain("duplicate_review_page");
   });
 });
 

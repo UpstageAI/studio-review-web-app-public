@@ -45,6 +45,7 @@ Covered source files (relative to this notice):
 - utils/continuous-layout.ts
 - utils/edge-scroll.ts
 - utils/layout-settle.ts
+- utils/page-navigation.ts
 - utils/pan-within-page.ts
 - ../shared/types/highlight.ts
 - ../shared/ui/icon/base-icon.tsx

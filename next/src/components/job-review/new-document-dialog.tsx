@@ -17,7 +17,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DOCUMENT_LABEL_MAX_LENGTH } from "@/lib/review-model";
+import {
+  DOCUMENT_LABEL_MAX_LENGTH,
+  type SourceRange,
+} from "@/lib/review-model";
+import {
+  PageOverlapChoice,
+  type PageOverlapChoiceValue,
+} from "./page-overlap-choice";
 import { isKnownDropReason, sourcesFromRows } from "./structure-view";
 import type { StructureActions } from "./use-structure-actions";
 import { usePageRangeLabels } from "./use-page-range-labels";
@@ -38,6 +45,11 @@ export interface NewDocumentDialogProps {
   /** 첫 범위 행 초기값(보던 쪽). 파일이 `fileOptions` 에 없으면 첫 파일의 빈 행. */
   initialRow?: PageRangeRow;
   onCreate: StructureActions["onAddDocument"];
+  /**
+   * 범위가 다른 문서의 페이지를 가져오는가. 문서끼리 페이지를 함께 가질 수 있는 Job 에서만 넘기고,
+   * 참이면 "옮기기 / 함께 두기" 선택을 보인다. 없으면 늘 옮기기.
+   */
+  takesFromOthers?: (sourceFiles: readonly SourceRange[]) => boolean;
 }
 
 /** 라벨과 페이지 범위를 지정해 그 페이지를 지금 문서에서 새 문서로 분리하는 대화 상자. */
@@ -74,6 +86,7 @@ function NewDocumentForm({
   afterDocumentId,
   initialRow,
   onCreate,
+  takesFromOthers,
   onClose,
 }: Omit<NewDocumentDialogProps, "open" | "onOpenChange"> & {
   onClose: () => void;
@@ -94,6 +107,15 @@ function NewDocumentForm({
   );
   const [rows, setRows] = useState<PageRangeRow[]>(initialRows);
   const [error, setError] = useState<string | null>(null);
+  const [overlap, setOverlap] = useState<PageOverlapChoiceValue>("move");
+  // 읽을 수 있는 범위가 다른 문서의 페이지를 가져올 때만 선택을 보인다.
+  const overlapping = useMemo(() => {
+    if (!takesFromOthers) return false;
+    const sourceFiles = sourcesFromRows(rows);
+    return Boolean(
+      sourceFiles && sourceFiles.length > 0 && takesFromOthers(sourceFiles),
+    );
+  }, [rows, takesFromOthers]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -107,6 +129,9 @@ function NewDocumentForm({
       label: label.trim() === "" ? null : label.trim(),
       sourceFiles,
       afterDocumentId,
+      ...(overlapping && overlap === "share"
+        ? { overlap: "share" as const }
+        : {}),
     });
     if (outcome.ok) {
       onClose();
@@ -159,6 +184,16 @@ function NewDocumentForm({
           testId="job-review-new-document-ranges"
         />
       </div>
+      {overlapping ? (
+        <PageOverlapChoice
+          value={overlap}
+          onChange={value => {
+            setOverlap(value);
+            setError(null);
+          }}
+          testId="job-review-new-document-overlap"
+        />
+      ) : null}
       {error ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}

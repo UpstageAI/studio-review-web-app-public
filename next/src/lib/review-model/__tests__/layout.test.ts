@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DOCUMENT_ID_PATTERN,
+  allowsSharedPages,
   canEditResult,
   documentsOf,
   findDocument,
@@ -19,6 +20,7 @@ import {
 } from "../layout";
 import { readReviewDocument } from "../normalize";
 import type { ReviewJob } from "../types";
+import { sharedPagesDoc } from "./fixtures/builders";
 import { MULTI_LAYOUT, NO_LOOKUPS, SINGLE_JOB } from "./fixtures/fixtures";
 
 describe("layout 조회", () => {
@@ -307,5 +309,29 @@ describe("hasSplitDocuments", () => {
     expect(hasSplitDocuments(readReviewDocument(MULTI_LAYOUT).jobs[0]!)).toBe(
       false,
     );
+  });
+});
+
+describe("allowsSharedPages", () => {
+  it("그룹의 보기가 Classify Step 이면 허용", () => {
+    const doc = sharedPagesDoc();
+    const group = doc.jobs[0]!.file_groups!.groups[0]!;
+    expect(allowsSharedPages(doc, group)).toBe(true);
+  });
+
+  it("null 보기·Classify 가 아닌 Step·없는 Step·doc 없음은 허용하지 않는다", () => {
+    const bundle = sharedPagesDoc({ classify: false });
+    expect(
+      allowsSharedPages(bundle, bundle.jobs[0]!.file_groups!.groups[0]!),
+    ).toBe(false);
+    const doc = sharedPagesDoc();
+    const group = doc.jobs[0]!.file_groups!.groups[0]!;
+    expect(
+      allowsSharedPages(doc, { ...group, layout_step_id: "st_parse" }),
+    ).toBe(false);
+    expect(allowsSharedPages(doc, { ...group, layout_step_id: "st_x" })).toBe(
+      false,
+    );
+    expect(allowsSharedPages(undefined, group)).toBe(false);
   });
 });

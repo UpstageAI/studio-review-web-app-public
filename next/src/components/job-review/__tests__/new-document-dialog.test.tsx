@@ -265,3 +265,47 @@ describe("NewDocumentDialog 다시 열기", () => {
     expect(labelInput()).toHaveValue("");
   });
 });
+
+describe("NewDocumentDialog 옮기기 · 함께 두기", () => {
+  function renderOverlap(takes: boolean | undefined) {
+    const creates: AddDocumentInput[] = [];
+    renderWithIntl(
+      <NewDocumentDialog
+        open
+        onOpenChange={() => {}}
+        groupId="grp-1"
+        fileOptions={FILE_OPTIONS}
+        labelChoices={null}
+        afterDocumentId="doc-a"
+        initialRow={{ fileRef: "file-1", text: "2" }}
+        onCreate={input => {
+          creates.push(input);
+          return { ok: true, documentId: "doc-new" };
+        }}
+        {...(takes === undefined ? {} : { takesFromOthers: () => takes })}
+      />,
+    );
+    return creates;
+  }
+  const overlap = () => queryById("overlap");
+
+  it("takesFromOthers 가 없거나 겹치지 않으면 선택이 없고 overlap 을 보내지 않는다", async () => {
+    const creates = renderOverlap(undefined);
+    expect(overlap()).toBeNull();
+    await submit();
+    expect(creates[0]).not.toHaveProperty("overlap");
+  });
+
+  it("겹치지 않는 범위에서는 선택이 없다", () => {
+    renderOverlap(false);
+    expect(overlap()).toBeNull();
+  });
+
+  it("겹치면 기본 옮기기, 함께 두기를 고르면 share 로 보낸다", async () => {
+    const creates = renderOverlap(true);
+    expect(byId("overlap-radio-move")).toBeChecked();
+    await userEvent.click(byId("overlap-radio-share"));
+    await submit();
+    expect(creates[0]).toMatchObject({ overlap: "share" });
+  });
+});

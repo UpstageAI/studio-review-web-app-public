@@ -15,6 +15,7 @@ import {
   newGroupId,
   pageKey,
   parsePageKey,
+  previewPageTake,
   type ChangeDraft,
   type DropReason,
   type PageRef,
@@ -29,6 +30,7 @@ import {
   type BatchSelection,
 } from "./organizer-selection";
 import { randomUUID } from "./random-uuid";
+import { jobAllowsSharedPages } from "./structure-view";
 import { pagesInRange } from "./structure-toolbar-model";
 
 /** 그룹 `groupId` 의 마지막 문서 바로 다음 자리(없으면 끝)와 그 앞 문서 id. */
@@ -102,6 +104,8 @@ export type AddDocumentInput = {
   sourceFiles: readonly SourceRange[];
   /** 이 문서 바로 뒤에 넣는다. 없으면 그룹의 마지막 문서 뒤. */
   afterDocumentId: string | null;
+  /** 다른 문서와 겹치는 페이지를 빼 오지 않고 함께 가진다. 없으면 옮기기. */
+  overlap?: "share";
 };
 
 /** 새 문서 만들기 변경. 넣을 자리는 `afterDocumentId` 다음(찾지 못하면 그룹 끝). */
@@ -131,6 +135,7 @@ export function addDocumentDraft(
     label: input.label,
     sourceFiles: input.sourceFiles,
     index,
+    ...(input.overlap === "share" ? { overlap: "share" as const } : {}),
   };
 }
 
@@ -149,11 +154,13 @@ export type MovePagesInput = {
   /** 옮길 범위의 끝 페이지(문서 안 1-based, 포함). */
   to: number;
   destination: MoveDestination;
+  /** 원본 문서에도 남긴다(다른 문서에도 넣기). 없으면 옮기기. */
+  copy?: boolean;
 };
 
 /**
- * 페이지 범위를 다른 문서 또는 새 문서(`newId`, 원본 문서 바로 뒤)로 옮기는 변경 하나. 문서가
- * 없거나 범위·위치가 문서 밖이면 `null`.
+ * 페이지 범위를 다른 문서 또는 새 문서(`newId`, 원본 문서 바로 뒤)로 옮기는 변경 하나(`copy` 면
+ * 원본 문서에도 남기는 `copy_pages`). 문서가 없거나 범위·위치가 문서 밖이면 `null`.
  */
 export function movePagesDraft(
   job: ReviewJob,
@@ -165,10 +172,11 @@ export function movePagesDraft(
   if (!from) return null;
   const pages = pagesInRange(documentPages(from), input.from, input.to);
   if (!pages) return null;
+  const kind = input.copy ? "copy_pages" : "move_pages";
   const destination = input.destination;
   if (destination.kind === "new-document") {
     return {
-      kind: "move_pages",
+      kind,
       jobId: job.id,
       stepId,
       fromDocumentId: input.documentId,
@@ -194,7 +202,7 @@ export function movePagesDraft(
     index = before - 1;
   }
   return {
-    kind: "move_pages",
+    kind,
     jobId: job.id,
     stepId,
     fromDocumentId: input.documentId,
@@ -213,15 +221,18 @@ export type BatchOutcome =
   { ok: true; select?: SelectionAfterEdit } | { ok: false; reason: DropReason };
 
 /**
- * 일괄 편집 뒤 고를 자리: 옮기기는 대상 문서에서 첫 변경이 넣은 자리, 새 문서로는 새 문서의 첫
- * 페이지. 제외는 `undefined`.
+ * 일괄 편집 뒤 고를 자리: 옮기기·넣기는 대상 문서에서 첫 변경이 넣은 자리, 새 문서로는 새 문서의
+ * 첫 페이지. 제외는 `undefined`.
  */
 export function selectionAfterBatch(
   action: BatchAction,
   drafts: readonly ChangeDraft[],
 ): SelectionAfterEdit | undefined {
   const first = drafts[0];
-  if (action.kind === "exclude" || first?.kind !== "move_pages") {
+  if (
+    action.kind === "exclude" ||
+    (first?.kind !== "move_pages" && first?.kind !== "copy_pages")
+  ) {
     return undefined;
   }
   const to = first.to;
@@ -348,12 +359,29 @@ export type FilmstripActions = Omit<FilmstripCallbacks, "onThumbnailClick"> &
 export type StructureActions = {
   stepId: string | null;
   editable: boolean;
+  /**
+   * 문서끼리 같은 페이지를 함께 가질 수 있는 Job(Classify 로 나눈 문서). 아니면 한 페이지 = 한 문서라
+   * 복사 조작(`filmstrip.onCopyPage`·`onBatchCopy`·대화 상자의 함께 두기)을 보이지 않는다.
+   */
+  sharePages: boolean;
   filmstrip: FilmstripActions;
-  /** 문서의 페이지 범위를 지정한 값으로 바꾼다. */
+  /**
+   * 문서의 페이지 범위를 지정한 값으로 바꾼다. `overlap: "share"` 면 다른 문서와 겹치는 페이지를
+   * 함께 가진다(`sharePages` 일 때만).
+   */
   onSetPageRanges: (
     documentId: string,
     sourceFiles: readonly SourceRange[],
+    overlap?: "share",
   ) => void;
+  /**
+   * 범위를 지정하면 다른 문서에서 가져오게 되는 페이지가 있는가(옮기기 / 함께 두기 선택을 보일지).
+   * `documentId` 가 `null` 이면 새 문서.
+   */
+  takesFromOthers: (
+    documentId: string | null,
+    sourceFiles: readonly SourceRange[],
+  ) => boolean;
   /**
    * 새 문서를 만들고 고른다. 적용되지 않으면 사유를 돌려주고 세션은 그대로 둔다
    * (대화 상자가 열린 채 사유를 보이도록).
@@ -394,6 +422,20 @@ export type StructureActions = {
     targetDocumentId: string,
     index: number,
   ) => BatchOutcome;
+  /**
+   * 고른 페이지를 원본 문서에 남긴 채 대상 문서에도 넣는다(전부 또는 하나도). 대상 문서에 든 고른
+   * 페이지는 건너뛴다. 성공하면 대상 문서와 넣은 첫 페이지를 고른다. `sharePages` 일 때만 쓴다.
+   */
+  onBatchCopy: (
+    selection: BatchSelection,
+    targetDocumentId: string,
+    position: MovePagesPosition,
+  ) => BatchOutcome;
+  /** 고른 페이지를 원본 문서에 남긴 채 `label` 새 문서도 만든다(전부 또는 하나도). */
+  onBatchCopyNewDocument: (
+    selection: BatchSelection,
+    label: string | null,
+  ) => BatchOutcome;
   /** 고른 페이지를 전부 제외한다(전부 또는 하나도). */
   onBatchExclude: (selection: BatchSelection) => BatchOutcome;
   /**
@@ -433,6 +475,7 @@ export function useStructureActions(): StructureActions {
     const views = job ? layouts(job) : [];
     // 저장 중에는 구성을 고칠 수 없다.
     const editable = Boolean(job?.file_groups) && views.length === 1 && !saving;
+    const sharePages = jobAllowsSharedPages(session?.current, job);
     const stepId =
       tabStepId !== undefined ? tabStepId : (views[0]?.step_id ?? null);
     const jobId = job?.id ?? "";
@@ -563,6 +606,28 @@ export function useStructureActions(): StructureActions {
           to: { documentId: toDocumentId, index: toIndex },
         });
       },
+      // 한 페이지 = 한 문서인 Job 에서는 넘기지 않는다(kit 이 복사 메뉴·Alt 끌기를 그리지 않는다).
+      ...(sharePages
+        ? {
+            onCopyPage: (
+              fromDocumentId: string,
+              key: string,
+              toDocumentId: string,
+              toIndex: number,
+            ) => {
+              const page = pageIn(fromDocumentId, key);
+              if (!page) return;
+              applyAndFollow({
+                kind: "copy_pages",
+                jobId,
+                stepId,
+                fromDocumentId,
+                pages: [page],
+                to: { documentId: toDocumentId, index: toIndex },
+              });
+            },
+          }
+        : {}),
       onSplit: (documentId, afterKey) => {
         const afterPage = pageIn(documentId, afterKey);
         if (!afterPage) return;
@@ -634,15 +699,22 @@ export function useStructureActions(): StructureActions {
     return {
       stepId,
       editable,
+      sharePages,
       filmstrip,
-      onSetPageRanges: (documentId, sourceFiles) =>
+      onSetPageRanges: (documentId, sourceFiles, overlap) =>
         applyAndFollow({
           kind: "set_page_ranges",
           jobId,
           stepId,
           documentId,
           sourceFiles,
+          ...(overlap === "share" ? { overlap } : {}),
         }),
+      takesFromOthers: (documentId, sourceFiles) => {
+        if (!job) return false;
+        const report = previewPageTake(job, stepId, documentId, sourceFiles);
+        return (report?.taken.length ?? 0) > 0;
+      },
       onAddDocument: input => {
         if (!editable || !job || !session) {
           return { ok: false, reason: "target_missing" };
@@ -699,6 +771,19 @@ export function useStructureActions(): StructureActions {
         }),
       onBatchDrop: (selection, targetDocumentId, index) =>
         applyBatch(selection, { kind: "drop", targetDocumentId, index }),
+      onBatchCopy: (selection, targetDocumentId, position) =>
+        sharePages
+          ? applyBatch(selection, {
+              kind: "move",
+              targetDocumentId,
+              position,
+              copy: true,
+            })
+          : { ok: false, reason: "shared_pages_not_allowed" },
+      onBatchCopyNewDocument: (selection, label) =>
+        sharePages
+          ? applyBatch(selection, { kind: "new-document", label, copy: true })
+          : { ok: false, reason: "shared_pages_not_allowed" },
       onBatchExclude: selection => applyBatch(selection, { kind: "exclude" }),
       onBatchNewDocument: (selection, label) =>
         applyBatch(selection, { kind: "new-document", label }),

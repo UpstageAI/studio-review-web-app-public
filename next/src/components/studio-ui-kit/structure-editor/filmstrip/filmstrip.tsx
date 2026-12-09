@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -114,7 +115,12 @@ export interface FilmstripProps
   /** 모든 조작을 막는다(저장 중 등). 조작부는 그리되 비활성으로 둔다. */
   disabled?: boolean;
   /**
-   * 문서 구성 보기 전용. 편집 콜백(`onReorderPage`·`onMovePage`·`onSplit`·`onMergeInto`·
+   * 한 페이지 = 한 문서. 켜면 `onCopyPage` 가 넘어와도 없는 것으로 다뤄 복사 메뉴·Alt(Option) 끌기·끌기
+   * 안내를 그리지 않는다. 놓을 문서가 이미 가진 페이지의 거부(`duplicate`)는 이 값과 상관없다.
+   */
+  exclusivePages?: boolean;
+  /**
+   * 문서 구성 보기 전용. 편집 콜백(`onReorderPage`·`onMovePage`·`onCopyPage`·`onSplit`·`onMergeInto`·
    * `onReorderDocument`·`onExcludePage`·`onRestorePage`·`onLabelChange`·`onExcludeDocument`·
    * `onRestoreDocument`·`onRestoreToNewDocument`·`onRequestDocumentPosition`)이 넘어와도 없는 것으로
    * 다뤄 끌기·✂·메뉴·라벨 편집을 그리지 않는다(`disabled` 는 그리고 막는다). 썸네일 클릭·이웃 띠
@@ -155,6 +161,8 @@ export type DropTarget =
       index: number;
       ok: boolean;
       reason?: StructureRejectReason;
+      /** Alt(Option) 를 누른 채 다른 문서에 놓는 복사(`onCopyPage`). 없으면 옮기기다. */
+      copy?: boolean;
     }
   | {
       kind: "merge";
@@ -207,6 +215,7 @@ export function Filmstrip({
   groupBoundariesAfter = [],
   selectedPage = null,
   disabled = false,
+  exclusivePages = false,
   readOnly = false,
   neighborhood = null,
   onFocusDocument,
@@ -218,6 +227,7 @@ export function Filmstrip({
   testId,
   onReorderPage: onReorderPageProp,
   onMovePage: onMovePageProp,
+  onCopyPage: onCopyPageProp,
   onSplit: onSplitProp,
   onMergeInto: onMergeIntoProp,
   onReorderDocument: onReorderDocumentProp,
@@ -247,6 +257,11 @@ export function Filmstrip({
   const onRestoreDocument = edit(onRestoreDocumentProp);
   const onRestoreToNewDocument = edit(onRestoreToNewDocumentProp);
   const onRequestDocumentPosition = edit(onRequestDocumentPositionProp);
+  // 복사는 콜백과 문구가 함께 있고 한 페이지 = 한 문서가 아닐 때만 켠다.
+  const onCopyPage =
+    exclusivePages || !labels.copy ? undefined : edit(onCopyPageProp);
+  // 끌 수 있는 썸네일의 낭독기용 설명(복사가 켜졌을 때만 그린다).
+  const copyHintId = useId();
   // 그려진 띠 메뉴 버튼(문서 id → 요소). 띠가 언마운트되면 항목을 지운다.
   const menuButtons = useRef(new Map<string, HTMLElement>());
   const registerMenuButton = useCallback(
@@ -430,7 +445,8 @@ export function Filmstrip({
     event.stopPropagation();
     if (next.ok) {
       event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
+      event.dataTransfer.dropEffect =
+        next.kind === "pages" && next.copy ? "copy" : "move";
     } else {
       event.dataTransfer.dropEffect = "none";
     }
@@ -454,10 +470,17 @@ export function Filmstrip({
     side?: "start" | "end",
   ) => {
     if (!drag || drag.kind !== "page") return;
+    // Alt(Option) 를 누른 채 다른 문서에 놓으면 복사다. 같은 문서 안·제외 띠의 페이지는 Alt 를 무시한다.
+    const copy =
+      onCopyPage !== undefined &&
+      event.altKey &&
+      drag.documentId !== null &&
+      drag.documentId !== strip.documentId;
     // 그 drop 을 받을 콜백이 없으면 자리로 보지 않는다(제외 페이지 → 되돌리기, 같은 문서 → 순서,
-    // 다른 문서 → 옮기기).
-    const handler =
-      drag.documentId === null
+    // 다른 문서 → 옮기기, Alt 면 복사).
+    const handler = copy
+      ? onCopyPage
+      : drag.documentId === null
         ? onRestorePage
         : drag.documentId === strip.documentId
           ? onReorderPage
@@ -475,6 +498,7 @@ export function Filmstrip({
             documentId: strip.documentId,
             index: verdict.index,
             ok: true,
+            ...(copy ? { copy } : null),
           }
         : {
             kind: "pages",
@@ -613,6 +637,17 @@ export function Filmstrip({
         return;
       }
       if (at.kind !== "pages") return;
+      if (at.copy) {
+        if (payload.documentId !== null) {
+          onCopyPage?.(
+            payload.documentId,
+            payload.pageKey,
+            at.documentId,
+            at.index,
+          );
+        }
+        return;
+      }
       if (payload.documentId === null) {
         onRestorePage?.(payload.pageKey, at.documentId, at.index);
       } else if (payload.documentId === at.documentId) {
@@ -690,6 +725,8 @@ export function Filmstrip({
           handlers={handlers}
           onReorderPage={onReorderPage}
           onMovePage={onMovePage}
+          onCopyPage={onCopyPage}
+          copyHintId={onCopyPage ? copyHintId : undefined}
           onSplit={onSplit}
           onMergeInto={onMergeInto}
           onReorderDocument={onReorderDocument}
@@ -800,6 +837,11 @@ export function Filmstrip({
           {lanes(false)}
         </div>
       )}
+      {onCopyPage && labels.copy ? (
+        <p id={copyHintId} className="sr-only">
+          {labels.copy.dragHint}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -817,7 +859,8 @@ function sameTarget(a: DropTarget, b: DropTarget): boolean {
         b.kind === "pages" &&
         a.documentId === b.documentId &&
         a.index === b.index &&
-        a.reason === b.reason
+        a.reason === b.reason &&
+        a.copy === b.copy
       );
     case "merge":
       return (

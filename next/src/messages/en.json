@@ -548,7 +548,8 @@
       "review_limit_exceeded": "This job is over the review limit.",
       "duplicate_review_file": "The same file is in more than one group.",
       "page_out_of_range": "A page range is outside the file.",
-      "duplicate_review_page": "A page is selected twice in a document or by two documents.",
+      "duplicate_review_page": "A page is selected twice in a document, or by two documents that were not split by Classify.",
+      "identical_review_pages": "Two documents of one Classify split have exactly the same pages.",
       "page_overlap": "An excluded page is also in a document, or a page is excluded twice.",
       "page_missing": "A page is in no document and not excluded.",
       "label_not_in_config": "A label is not in the settings.",
@@ -804,8 +805,14 @@
       "unplaced": "Missing pages",
       "missing": "This page is in no document and is not excluded.",
       "overlap": "This page is in more than one place.",
+      "shared": "Another document has this page too.",
+      "copyToDocument": "Also add to another document",
+      "copyDragHint": "Hold Alt (Option) while dragging to also add the page to another document.",
+      "dropMove": "Move",
+      "dropCopy": "Keep in both",
       "dropRejected": "Pages can only move within the same file group.",
       "dropRejectedLocked": "You can't drop pages on a locked document.",
+      "dropRejectedDuplicate": "That document already has this page.",
       "groupBoundary": "File group boundary",
       "excludeDocument": "Exclude this document",
       "restoreDocument": "Restore this document",
@@ -829,6 +836,8 @@
       "done": "Done",
       "dragCount": "{count, plural, one {# page} other {# pages}}",
       "dragging": "Moving {count, plural, one {# page} other {# pages}} together",
+      "copying": "Adding {count, plural, one {# page} other {# pages}} to another document too",
+      "copyHint": "Hold Alt (Option) while dragging to also add pages to another document.",
       "moveEarlier": "Move earlier",
       "moveLater": "Move later",
       "splitBefore": "Split before {page}",
@@ -837,10 +846,20 @@
         "hint": "Drag thumbnails to move pages. ⌘/Ctrl+click or Shift+click to pick several pages and move, exclude, or split them into a new document at once.",
         "count": "{count, plural, one {# page selected} other {# pages selected}}",
         "move": "Move to another document…",
+        "copy": "Also add to another document…",
         "exclude": "Exclude",
         "newDocument": "Split into a new document…",
         "split": "Split here",
         "clear": "Clear selection",
+        "short": {
+          "count": "{count} selected",
+          "move": "Move…",
+          "copy": "Add…",
+          "exclude": "Exclude",
+          "newDocument": "New doc…",
+          "split": "Split",
+          "clear": "Clear"
+        },
         "mixedGroups": "Only pages from the same file group can be moved together.",
         "summary": "{count, plural, one {# page} other {# pages}} ({documents})",
         "summaryDocument": "Document {index}: p. {pages}",
@@ -854,6 +873,7 @@
       "notInConfig": "This label is not in the settings. You can still save it.",
       "recheck": "This document’s pages changed. Save, then check its values again.",
       "coverageUnknown": "Some files have an unknown page count, so missing pages cannot be checked.",
+      "identical": "This document has exactly the same pages as {document}. Change the pages of one of them before saving.",
       "errors": {
         "generic": "Could not apply this change ({code}).",
         "document_missing": "That document no longer exists.",
@@ -870,7 +890,9 @@
         "path_exists": "That field already exists.",
         "depends_on_reverted": "This change depended on a reverted change, so it was reverted too.",
         "invalid_page_ranges": "Check the page ranges: pages start at 1, the first page cannot be after the last, and each file must be in this file group.",
-        "mixed_file_document": "A document uses this file together with another file, so the whole file cannot be moved. Change that document's page ranges first."
+        "mixed_file_document": "A document uses this file together with another file, so the whole file cannot be moved. Change that document's page ranges first.",
+        "page_already_in_target": "That document already has this page.",
+        "shared_pages_not_allowed": "Documents in this file group cannot share pages."
       },
       "pageRanges": {
         "title": "Page ranges",
@@ -880,6 +902,14 @@
         "removeRow": "Remove range {row}",
         "addRow": "+ Add file range",
         "invalid": "Could not read the range. Write it like \"1-3, 5\"."
+      },
+      "overlapChoice": {
+        "legend": "Pages that are in other documents",
+        "description": "This range includes pages from other documents.",
+        "move": "Move",
+        "share": "Keep in both",
+        "apply": "Apply",
+        "cancel": "Cancel"
       },
       "excludeDocument": "Exclude this document",
       "restoreDocument": "Restore this document",
@@ -937,7 +967,18 @@
         "newDocumentLabel": "New document label",
         "onlyNewDocument": "No other document in this file group, so the pages are split into a new document.",
         "cancel": "Cancel",
-        "move": "Move"
+        "move": "Move",
+        "mode": {
+          "legend": "How",
+          "move": "Move",
+          "copy": "Keep in both",
+          "submitCopy": "Add"
+        },
+        "copyAllowed": {
+          "title": "Move or add pages",
+          "target": "Target document",
+          "beforePage": "Position in the target document (1–{max})"
+        }
       },
       "fileGroups": {
         "title": "File groups",
@@ -962,7 +1003,8 @@
       "notBlocking": "Notice, saving still works:",
       "other": "{code}: {count}",
       "page_missing": "{count, plural, one {# page is} other {# pages are}} in no document and not excluded",
-      "duplicate_review_page": "{count, plural, one {# page is} other {# pages are}} selected more than once by documents",
+      "duplicate_review_page": "{count, plural, one {# page is} other {# pages are}} selected twice in a document, or by two documents not split by Classify",
+      "identical_review_pages": "{count, plural, one {# document has} other {# documents have}} exactly the same pages as another document",
       "page_overlap": "{count, plural, one {# page is} other {# pages are}} excluded but also in a document, or excluded twice",
       "page_out_of_range": "{count, plural, one {# page range is} other {# page ranges are}} outside the file",
       "label_not_in_config": "{count, plural, one {# label is} other {# labels are}} not in the settings (can still be saved)",
@@ -1060,6 +1102,7 @@
         "split": "Split {document} after page {page}",
         "merge": "Merged {other} into {document}",
         "movePages": "Moved page {pages} to {other}",
+        "copyPages": "Added page {pages} (file p. {filePages}) to {other} as well",
         "excludePages": "Excluded page {pages}",
         "restorePages": "Returned {count, plural, one {# page} other {# pages}} to {document}",
         "replaceSubtree": "{target}: replaced value ({before} → {after})",
@@ -1081,8 +1124,10 @@
         "replaceStructure": "Replaced document structure from JSON ({documents, plural, one {# document} other {# documents}}, {excludedDocuments} excluded, {excludedPages, plural, one {# excluded page} other {# excluded pages}})",
         "replaceStructureChanged": "Replaced document structure from JSON ({documents, plural, one {# document} other {# documents}}, {excludedDocuments} excluded, {excludedPages, plural, one {# excluded page} other {# excluded pages}}). changed: {summary}{shown, plural, =0 {} other {. {examples}}}{more, plural, =0 {} other { and # more}}",
         "batchMovePages": "Moved {count, plural, one {# page} other {# pages}} from {documents} documents to {other} ({sources})",
+        "batchCopyPages": "Added {count, plural, one {# page} other {# pages}} from {documents} documents to {other} as well ({sources})",
         "batchExcludePages": "Excluded {count, plural, one {# page} other {# pages}} from {documents} documents ({sources})",
-        "batchNewDocument": "Made a new document from {count, plural, one {# page} other {# pages}} of {documents} documents ({sources})"
+        "batchNewDocument": "Made a new document from {count, plural, one {# page} other {# pages}} of {documents} documents ({sources})",
+        "batchCopyNewDocument": "Made a new document from {count, plural, one {# page} other {# pages}} of {documents} documents, keeping them in place ({sources})"
       },
       "fragments": {
         "arrayIndex": "#{index}",
@@ -1096,7 +1141,9 @@
         "structureReordered": "{count} reordered",
         "structureGroups": "file group settings",
         "structureLabelChange": "{before} → {after} (document {position})",
-        "structureDocument": "{document} (document {position})"
+        "structureDocument": "{document} (document {position})",
+        "sharedWith": "p. {pages} · shared with {document}",
+        "sharedWithMany": "p. {pages} · shared with {count} {document} documents"
       },
       "summary": {
         "title": "Checks before saving",
@@ -1104,6 +1151,7 @@
         "failed": "Problem:",
         "missingOk": "No missing pages",
         "overlapOk": "No overlapping pages",
+        "overlapOkShared": "No overlap errors ({count, plural, one {# page} other {# pages}} shared by Classify documents)",
         "valuesOk": "Changed values match the schema",
         "limitOk": "Within the upload limit",
         "size": "({size} / {limit})",

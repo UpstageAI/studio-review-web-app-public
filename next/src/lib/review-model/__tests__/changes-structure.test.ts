@@ -14,7 +14,7 @@ import {
 import { documentsOf, findDocument } from "../layout";
 import type { Layout, ReviewDocument, SourceRange } from "../types";
 import { validateStructure } from "../validate";
-import { singleJob, twoGroupDoc } from "./fixtures/builders";
+import { sharedPagesDoc, singleJob, twoGroupDoc } from "./fixtures/builders";
 
 const J = "job_A";
 const S = "st_classify";
@@ -763,5 +763,267 @@ describe("구조 통째 교체", () => {
       "set_value",
       "exclude_document",
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 페이지 공유 — 복사 항목·함께 두기·새로 만든 공유(sharedWith)·되돌리기 사슬
+// ---------------------------------------------------------------------------
+
+describe("페이지 공유 변경 항목", () => {
+  const SJ = "job_S";
+  const sp = (page: number) => ({ file_ref: "job_S#0", page });
+  const sSrc = (...ranges: [number, number][]): SourceRange[] => [
+    { file_ref: "job_S#0", page_ranges: ranges },
+  ];
+  /** 겹침 없는 Job: doc_1=[1], doc_2=[2], doc_3=[3]. */
+  const plain = (classify = true) =>
+    sharedPagesDoc({
+      classify,
+      ranges: [
+        [1, 1],
+        [2, 2],
+        [3, 3],
+      ],
+    });
+  const copy = (
+    fromDocumentId: string,
+    page: number,
+    toDocumentId: string,
+    stepId: string | null = S,
+  ): ChangeDraft => ({
+    kind: "copy_pages",
+    jobId: SJ,
+    stepId,
+    fromDocumentId,
+    pages: [sp(page)],
+    to: { documentId: toDocumentId, index: 0 },
+  });
+  const pagesIn = (doc: ReviewDocument, documentId: string, stepId = S) =>
+    (findDocument(doc.jobs[0]!, stepId, documentId)?.source_files ?? []).map(
+      source => source.page_ranges,
+    );
+  const lastEntry = (session: ReviewSession) =>
+    session.entries[session.entries.length - 1]!;
+
+  it("copy_pages: Classify 보기에서 적용되고 대상 문서만 페이지가 늘어난다", () => {
+    const session = add(createSession(plain()), copy("doc_1", 1, "doc_3"));
+    expect(pagesIn(session.current, "doc_1")).toEqual([[[1, 1]]]);
+    expect(pagesIn(session.current, "doc_3")).toEqual([
+      [
+        [1, 1],
+        [3, 3],
+      ],
+    ]);
+    const entry = lastEntry(session);
+    expect(entry.description.documentIds).toEqual(["doc_1", "doc_3"]);
+    expect(entry.description.otherDocumentLabel).toBe("label_3");
+    expect(entry.description.pages).toEqual([1]);
+    expect(
+      validateStructure(session.current.jobs[0]!, session.current),
+    ).toEqual([]);
+  });
+
+  it("Classify 가 아닌 묶음에서는 copy_pages·overlap share 를 shared_pages_not_allowed 로 거절한다", () => {
+    const session = createSession(plain(false));
+    expect(addChange(session, copy("doc_1", 1, "doc_2", null))).toEqual({
+      ok: false,
+      reason: "shared_pages_not_allowed",
+    });
+    expect(
+      addChange(session, {
+        kind: "set_page_ranges",
+        jobId: SJ,
+        stepId: null,
+        documentId: "doc_1",
+        sourceFiles: sSrc([1, 2]),
+        overlap: "share",
+      }),
+    ).toEqual({ ok: false, reason: "shared_pages_not_allowed" });
+    expect(
+      addChange(session, {
+        kind: "add_document",
+        jobId: SJ,
+        stepId: null,
+        newDocumentId: NEW_ID,
+        groupId: "grp_1",
+        label: null,
+        sourceFiles: sSrc([2, 2]),
+        index: 0,
+        overlap: "share",
+      }),
+    ).toEqual({ ok: false, reason: "shared_pages_not_allowed" });
+  });
+
+  it("set_page_ranges overlap share: 다른 문서에 남고 takenFrom 이 없으며 sharedWith 가 붙는다", () => {
+    const session = add(createSession(plain()), {
+      kind: "set_page_ranges",
+      jobId: SJ,
+      stepId: S,
+      documentId: "doc_1",
+      sourceFiles: sSrc([1, 2]),
+      overlap: "share",
+    });
+    expect(pagesIn(session.current, "doc_2")).toEqual([[[2, 2]]]);
+    const description = lastEntry(session).description;
+    expect(description.takenFrom).toBeUndefined();
+    expect(description.sharedWith).toEqual([
+      { page: sp(2), documentId: "doc_2", label: "label_2" },
+    ]);
+    // 기본(옮기기)은 공유를 만들지 않는다.
+    const moved = add(createSession(plain()), {
+      kind: "set_page_ranges",
+      jobId: SJ,
+      stepId: S,
+      documentId: "doc_1",
+      sourceFiles: sSrc([1, 2]),
+    });
+    expect(lastEntry(moved).description.sharedWith).toBeUndefined();
+    expect(lastEntry(moved).description.takenFrom).toEqual([
+      { documentId: "doc_2", label: "label_2", count: 1 },
+    ]);
+  });
+
+  it("add_document overlap share: 새 문서가 함께 가진 페이지와 상대 문서", () => {
+    const session = add(createSession(plain()), {
+      kind: "add_document",
+      jobId: SJ,
+      stepId: S,
+      newDocumentId: NEW_ID,
+      groupId: "grp_1",
+      label: "new",
+      sourceFiles: sSrc([2, 3]),
+      index: 3,
+      overlap: "share",
+    });
+    expect(lastEntry(session).description.sharedWith).toEqual([
+      { page: sp(2), documentId: "doc_2", label: "label_2" },
+      { page: sp(3), documentId: "doc_3", label: "label_3" },
+    ]);
+  });
+
+  describe("sharedWith", () => {
+    it("새 공유: 복사한 페이지와 원본 문서", () => {
+      const session = add(createSession(plain()), copy("doc_1", 1, "doc_2"));
+      expect(lastEntry(session).description.sharedWith).toEqual([
+        { page: sp(1), documentId: "doc_1", label: "label_1" },
+      ]);
+    });
+
+    it("기계 결과가 원래 겹쳐 온 페이지는 넣지 않는다", () => {
+      // doc_1=[1,2], doc_2=[2], doc_3=[3] — 2 쪽은 열 때부터 공유.
+      const doc = sharedPagesDoc({
+        ranges: [
+          [1, 2],
+          [2, 2],
+          [3, 3],
+        ],
+      });
+      const session = add(createSession(doc), copy("doc_3", 3, "doc_1"));
+      expect(lastEntry(session).description.sharedWith).toEqual([
+        { page: sp(3), documentId: "doc_3", label: "label_3" },
+      ]);
+    });
+
+    it("앞 변경이 만든 공유는 뒤 항목에 넣지 않는다", () => {
+      let session = add(createSession(plain()), copy("doc_1", 1, "doc_2"));
+      session = add(session, copy("doc_3", 3, "doc_2"));
+      expect(lastEntry(session).description.sharedWith).toEqual([
+        { page: sp(3), documentId: "doc_3", label: "label_3" },
+      ]);
+    });
+
+    it("공유 페이지를 옮기면 새 문서와 남은 보유 문서의 쌍이 생긴다", () => {
+      const doc = sharedPagesDoc({
+        ranges: [
+          [1, 2],
+          [2, 2],
+          [3, 3],
+        ],
+      });
+      const session = add(createSession(doc), {
+        kind: "move_pages",
+        jobId: SJ,
+        stepId: S,
+        fromDocumentId: "doc_1",
+        pages: [sp(2)],
+        to: { documentId: "doc_3", index: 0 },
+      });
+      expect(lastEntry(session).description.sharedWith).toEqual([
+        { page: sp(2), documentId: "doc_2", label: "label_2" },
+      ]);
+    });
+
+    it("공유를 만들지 않는 옮기기·구조 통째 교체에는 없다", () => {
+      const moved = add(createSession(plain()), {
+        kind: "move_pages",
+        jobId: SJ,
+        stepId: S,
+        fromDocumentId: "doc_1",
+        pages: [sp(1)],
+        to: { documentId: "doc_2", index: 0 },
+      });
+      expect(lastEntry(moved).description.sharedWith).toBeUndefined();
+      const target = add(createSession(plain()), copy("doc_1", 1, "doc_2"));
+      const job = target.current.jobs[0]!;
+      const replaced = add(createSession(plain()), {
+        kind: "replace_structure",
+        jobId: SJ,
+        fileGroups: job.file_groups!,
+        layouts: job.output.filter((item): item is Layout => !("id" in item)),
+      });
+      expect(lastEntry(replaced).description.sharedWith).toBeUndefined();
+    });
+  });
+
+  describe("되돌리기", () => {
+    it("복사 항목을 되돌리면 공유가 풀린다", () => {
+      const session = add(createSession(plain()), copy("doc_1", 1, "doc_2"));
+      const { session: reverted } = revertChange(
+        session,
+        lastEntry(session).id,
+      );
+      expect(reverted.entries).toEqual([]);
+      expect(pagesIn(reverted.current, "doc_2")).toEqual([[[2, 2]]]);
+    });
+
+    it("앞 항목을 되돌리면 그 결과에 기댄 뒤 복사도 함께 되돌린다", () => {
+      // 1) doc_1 의 1 쪽을 doc_2 로 옮김 2) doc_2 의 1 쪽을 doc_3 에도 넣음
+      let session = add(createSession(plain()), {
+        kind: "move_pages",
+        jobId: SJ,
+        stepId: S,
+        fromDocumentId: "doc_1",
+        pages: [sp(1)],
+        to: { documentId: "doc_2", index: 0 },
+      });
+      const first = lastEntry(session).id;
+      session = add(session, copy("doc_2", 1, "doc_3"));
+      const { session: reverted, alsoReverted } = revertChange(session, first);
+      expect(reverted.entries).toEqual([]);
+      expect(alsoReverted).toEqual([
+        expect.objectContaining({ reason: "page_not_in_document" }),
+      ]);
+      expect(alsoReverted[0]!.entry.kind).toBe("copy_pages");
+      expect(pagesIn(reverted.current, "doc_3")).toEqual([[[3, 3]]]);
+    });
+
+    it("복사 항목을 되돌리면 그 대상 문서의 범위를 다시 적은 뒤 항목도 함께 되돌린다", () => {
+      let session = add(createSession(plain()), copy("doc_1", 1, "doc_3"));
+      const copied = lastEntry(session).id;
+      session = add(session, {
+        kind: "set_page_ranges",
+        jobId: SJ,
+        stepId: S,
+        documentId: "doc_3",
+        sourceFiles: sSrc([3, 3], [1, 1]),
+      });
+      const { session: reverted, alsoReverted } = revertChange(session, copied);
+      expect(alsoReverted).toEqual([
+        expect.objectContaining({ reason: "depends_on_reverted" }),
+      ]);
+      expect(reverted.entries).toEqual([]);
+      expect(pagesIn(reverted.current, "doc_1")).toEqual([[[1, 1]]]);
+    });
   });
 });

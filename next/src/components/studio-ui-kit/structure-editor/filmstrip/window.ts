@@ -201,22 +201,24 @@ export function recenterViewport({
   };
 }
 
-export type PageMenuItemId = "left" | "right" | "move" | "exclude";
+export type PageMenuItemId = "left" | "right" | "move" | "copy" | "exclude";
 
 const ALL_PAGE_MENU_ITEMS: readonly PageMenuItemId[] = [
   "left",
   "right",
   "move",
+  "copy",
   "exclude",
 ];
 const COLLAPSED_PAGE_MENU_ITEMS: readonly PageMenuItemId[] = [
   "move",
+  "copy",
   "exclude",
 ];
 
 /**
  * 썸네일 메뉴에 둘 항목. 접힌 이웃 띠에서는 띠 안 순서 바꾸기(왼쪽·오른쪽)의 결과가 숨은 쪽으로
- * 들어갈 수 있어 다른 문서로 옮기기·제외만 둔다.
+ * 들어갈 수 있어 다른 문서로 옮기기·다른 문서에도 넣기·제외만 둔다.
  */
 export function pageMenuItems(
   kind: StripPresentation["kind"],

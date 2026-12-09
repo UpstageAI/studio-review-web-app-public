@@ -38,10 +38,15 @@ export type BatchAction =
       kind: "move";
       targetDocumentId: string;
       position: MovePagesPosition;
+      /** 원본 문서에도 남긴다(다른 문서에도 넣기, `copy_pages`). */
+      copy?: boolean;
     }
   | { kind: "exclude" }
-  /** `label` 이 있으면 새 문서 라벨(`null` 은 라벨 없음), 없으면 첫 원본 라벨. */
-  | { kind: "new-document"; label?: string | null }
+  /**
+   * `label` 이 있으면 새 문서 라벨(`null` 은 라벨 없음), 없으면 첫 원본 라벨. `copy` 면 원본 문서에도
+   * 남긴다.
+   */
+  | { kind: "new-document"; label?: string | null; copy?: boolean }
   /**
    * 끌어 놓기: 대상 문서의 `index`(끄는 페이지를 모두 뺀 뒤 기준, 0-based) 앞에 고른 페이지를
    * 문서 순 → 문서 안 순으로 모아 넣는다. `move` 와 달리 대상 문서에 든 고른 페이지도 함께 모인다.
@@ -54,9 +59,9 @@ export const EMPTY_SELECTION: SelectionState = {
 };
 
 /**
- * 여러 장 선택에 들어갈 수 있는 페이지만 문서 순 → 문서 안 순으로 늘어놓는다. 겹친(overlap)
- * 페이지는 두 문서에 같은 키로 있어 선택 집합으로는 어느 쪽인지 가릴 수 없고, 잠긴 문서는 고칠 수
- * 없으므로 둘 다 뺀다.
+ * 여러 장 선택에 들어갈 수 있는 페이지만 문서 순 → 문서 안 순으로 늘어놓는다. 겹친(overlap)·공유
+ * (shared) 페이지는 두 문서에 같은 키로 있어 선택 집합으로는 어느 쪽인지 가릴 수 없고, 잠긴 문서는
+ * 고칠 수 없으므로 모두 뺀다(공유 페이지도 한 장씩 끌기·메뉴는 된다).
  */
 export function orderedPages(
   strips: readonly StructureDocument[],
@@ -65,7 +70,7 @@ export function orderedPages(
     strip.locked
       ? []
       : strip.pages.flatMap(page =>
-          page.issue === "overlap"
+          page.issue === "overlap" || page.shared
             ? []
             : [{ documentId: strip.documentId, key: page.key }],
         ),
@@ -208,6 +213,8 @@ function documentLength(
  *   넣는다. 그래서 모인 순서가 원본 문서 순 → 문서 안 순이 된다.
  * - new-document: 첫 원본 바로 뒤에 새 문서(`newId`, `label`, 없으면 첫 원본 라벨)를 만들고 나머지 원본은 그
  *   문서 끝에 붙인다. 원본 그룹이 섞이면 `group_mismatch`.
+ * - move·new-document 의 `copy`: 같은 자리 계산으로 `move_pages` 대신 `copy_pages` 를 만든다(원본
+ *   문서에 남는다). 원본 문서가 비지 않으므로 지워지는 문서도 없다.
  *
  * 원본 문서의 페이지를 전부 옮기거나 제외하면 그 문서는 모델이 지운다. 모든 변경에 같은
  * `ids.batchId` 를 넣어 트레이가 한 묶음으로 보이고 함께 되돌리게 한다.
@@ -271,7 +278,7 @@ export function batchDrafts(
     return sources.map((item, index) => {
       const pages = refs[index]!;
       const draft: ChangeDraft = {
-        kind: "move_pages",
+        kind: action.copy ? "copy_pages" : "move_pages",
         jobId,
         stepId,
         fromDocumentId: item.documentId,
@@ -337,7 +344,7 @@ export function batchDrafts(
   return sources.map((item, index) => {
     const pages = refs[index]!;
     const draft: ChangeDraft = {
-      kind: "move_pages",
+      kind: action.copy ? "copy_pages" : "move_pages",
       jobId,
       stepId,
       fromDocumentId: item.documentId,

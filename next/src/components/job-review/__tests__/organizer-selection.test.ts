@@ -217,6 +217,20 @@ describe("applyClick", () => {
   });
 });
 
+describe("공유 페이지", () => {
+  it("공유 페이지는 order 에서 빠진다(여러 장 선택에 들어가지 않음)", () => {
+    const shared = new Set([key(A, 2)]);
+    const marked = strips().map(strip => ({
+      ...strip,
+      pages: strip.pages.map(page =>
+        shared.has(page.key) ? { ...page, shared: true } : page,
+      ),
+    }));
+    expect(orderedPages(marked).map(page => page.key)).not.toContain(key(A, 2));
+    expect(orderedPages(marked)).toHaveLength(7);
+  });
+});
+
 describe("고를 수 없는 페이지(겹친 페이지·잠긴 문서)", () => {
   /** d1 의 2 쪽과 d2 의 3 쪽을 겹친 페이지로 표시하고, d3 을 잠근 띠. */
   function restricted(): StructureDocument[] {
@@ -376,6 +390,57 @@ describe("batchDrafts", () => {
       ["d2", [key(A, 3)]],
       ["d3", [key(B, 1), key(B, 2)]],
       ["d4", [key(A, 5), key(A, 6), key(A, 1), key(A, 2), key(A, 4)]],
+    ]);
+  });
+
+  it("move copy: 같은 자리 계산으로 copy_pages 를 만들고 원본 문서에 남긴다", () => {
+    const result = drafts(
+      batchDrafts(
+        job(),
+        "st_c",
+        select(key(A, 1), key(A, 2), key(A, 4)),
+        { kind: "move", targetDocumentId: "d4", position: "end", copy: true },
+        ids(),
+      ),
+    );
+    expect(
+      result.map(draft =>
+        draft.kind === "copy_pages"
+          ? [draft.fromDocumentId, draft.to, draft.batchId]
+          : draft.kind,
+      ),
+    ).toEqual([
+      ["d1", { documentId: "d4", index: 2 }, "batch-1"],
+      ["d2", { documentId: "d4", index: 4 }, "batch-1"],
+    ]);
+    expect(layoutOf(applied(result))).toEqual([
+      ["d1", [key(A, 1), key(A, 2)]],
+      ["d2", [key(A, 3), key(A, 4)]],
+      ["d3", [key(B, 1), key(B, 2)]],
+      ["d4", [key(A, 5), key(A, 6), key(A, 1), key(A, 2), key(A, 4)]],
+    ]);
+  });
+
+  it("new-document copy: 원본에 남긴 채 새 문서를 만든다", () => {
+    const result = drafts(
+      batchDrafts(
+        job(),
+        "st_c",
+        select(key(A, 2), key(A, 3)),
+        { kind: "new-document", label: "receipt", copy: true },
+        ids("review-doc-new"),
+      ),
+    );
+    expect(result.map(draft => draft.kind)).toEqual([
+      "copy_pages",
+      "copy_pages",
+    ]);
+    expect(layoutOf(applied(result))).toEqual([
+      ["d1", [key(A, 1), key(A, 2)]],
+      ["review-doc-new", [key(A, 2), key(A, 3)]],
+      ["d2", [key(A, 3), key(A, 4)]],
+      ["d3", [key(B, 1), key(B, 2)]],
+      ["d4", [key(A, 5), key(A, 6)]],
     ]);
   });
 

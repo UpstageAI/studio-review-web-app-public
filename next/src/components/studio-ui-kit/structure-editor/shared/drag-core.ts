@@ -10,16 +10,17 @@ export const EDGE_MAX_SPEED = 16;
 export type DragEventLike = Pick<DragEvent<HTMLElement>, "dataTransfer">;
 
 /**
- * drag 를 시작한다: 이동만 허용하고 `mime` 에 payload 사본(JSON)을, `text/plain` 에 문서 id(없으면 빈
- * 문자열)를 넣는다. `dragover` 중에는 브라우저가 `dataTransfer` 값을 읽지 못하게 하므로 컴포넌트는
+ * drag 를 시작한다: 이동만 허용하고(`allowCopy` 면 복사도 허용) `mime` 에 payload 사본(JSON)을,
+ * `text/plain` 에 문서 id(없으면 빈 문자열)를 넣는다. `dragover` 중에는 브라우저가 `dataTransfer` 값을 읽지 못하게 하므로 컴포넌트는
  * payload 를 상태로 따로 들고 있다.
  */
 export function startDrag(
   event: DragEventLike,
   mime: string,
   payload: { documentId: string | null },
+  allowCopy = false,
 ): void {
-  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.effectAllowed = allowCopy ? "copyMove" : "move";
   // Firefox 는 데이터가 없으면 drag 를 시작하지 않는다.
   event.dataTransfer.setData(mime, JSON.stringify(payload));
   event.dataTransfer.setData("text/plain", payload.documentId ?? "");

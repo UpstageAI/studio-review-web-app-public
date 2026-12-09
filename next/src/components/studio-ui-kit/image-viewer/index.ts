@@ -7,7 +7,11 @@
  */
 
 export { default as ImageViewerSection } from "./components";
-export type { ImageViewerSectionProps, TranslateFunction } from "./components";
+export type {
+  ImageViewerSectionProps,
+  PageNavigationButtonRenderArgs,
+  TranslateFunction,
+} from "./components";
 
 // Re-export the highlight contract used by viewer consumers.
 export type {
