@@ -9,6 +9,7 @@ import {
   hasSplitDocuments,
   jsonEquals,
   layouts,
+  pageKey,
   pairExtractItems,
   parseJson,
   readReviewDocument,
@@ -31,6 +32,7 @@ import {
   pageSvg,
 } from "../../../mock/lib/dataset.mjs";
 import { contentKey, structureContent } from "../../../mock/lib/revisions.mjs";
+import { DEMO_DATASET_OPTIONS } from "../../../pages-demo/config.mjs";
 
 // mock 생성기가 낸 데이터를 앱의 모델·BFF 변환이 그대로 읽을 수 있는지 확인한다.
 // 생성기는 TS 가 아니라 결과를 통째로 넣어 본다(`readReviewDocument`·`validateJob`·`readJobResponse`·
@@ -57,6 +59,40 @@ function withPort<T>(value: T, port = 4010): T {
   ) as T;
 }
 
+/** 문서 배치 보기에 놓인 페이지 수(겹친 쪽은 여러 번 센다). */
+function placedPages(job: ReturnType<typeof readReviewDocument>["jobs"][0]) {
+  return layouts(job)[0]!.content.documents.flatMap(d => documentPages(d))
+    .length;
+}
+
+/**
+ * 겹침 복제 Job 검사: 검증 오류가 없고(`baseJob` 없이도 `identical_review_pages` 가 없다) 모든 쪽이 놓이며
+ * 두 문서가 함께 가진 쪽이 있다. 함께 가진 쪽 수를 돌려준다.
+ */
+function checkOverlapJob(extra: Dataset["extraJobs"][number]) {
+  const doc = readReviewDocument(JSON.stringify(extra.reviewDocument));
+  const job = doc.jobs[0]!;
+  expect(job.id).toBe(extra.ids.job);
+  expect(validateJob(doc, job, { baseJob: job })).toEqual([]);
+  expect(
+    validateJob(doc, job).filter(
+      issue => issue.code === "identical_review_pages",
+    ),
+  ).toEqual([]);
+  const pages = layouts(job)[0]!.content.documents.flatMap(d =>
+    documentPages(d).map(pageKey),
+  );
+  const unique = new Set(pages).size;
+  const total = job.file_groups!.groups.reduce(
+    (sum, group) =>
+      sum + group.files.reduce((n, file) => n + (file.num_pages ?? 0), 0),
+    0,
+  );
+  expect(unique).toBe(total);
+  expect(pages.length).toBeGreaterThan(unique);
+  return pages.length - unique;
+}
+
 /** 생성 결과 하나에 대한 공통 검사. */
 function checkDataset(dataset: Dataset) {
   const { options, documents, totalPages } = dataset;
@@ -68,6 +104,8 @@ function checkDataset(dataset: Dataset) {
   const extractSteps = extraExtract
     ? ["st_extract", "st_extract_2"]
     : ["st_extract"];
+  // Classify 없이 Parse 결과를 문서로 묶은 Job(옵션)은 보기 Step 이 없다(`layout:none` 탭).
+  const classify = (options as { classify?: boolean }).classify !== false;
 
   // 검수 문서
   const text = JSON.stringify(dataset.reviewDocument);
@@ -76,15 +114,20 @@ function checkDataset(dataset: Dataset) {
   expect(doc.jobs).toHaveLength(1);
   const job = doc.jobs[0]!;
   expect(job.id).toBe(dataset.ids.job);
-  expect(validateJob(doc, job)).toEqual([]);
+  expect(validateJob(doc, job, { baseJob: job })).toEqual([]);
 
   const [layout] = layouts(job);
   expect(layout).toBeDefined();
   const entries = layout!.content.documents;
   expect(entries).toHaveLength(expectedDocuments);
-  expect(entries.reduce((sum, d) => sum + documentPages(d).length, 0)).toBe(
-    totalPages,
-  );
+  // 겹침 모드에서는 문서끼리 함께 가진 쪽이 있으므로 고유 페이지 수가 전체와 같은지 본다.
+  const placed = entries.flatMap(d => documentPages(d).map(pageKey));
+  if ((options as { overlap?: boolean }).overlap) {
+    expect(new Set(placed).size).toBe(totalPages);
+    expect(placed.length).toBeGreaterThan(totalPages);
+  } else {
+    expect(placed).toHaveLength(totalPages);
+  }
   if (dataset.longDocumentIndex !== null) {
     const long = entries[dataset.longDocumentIndex]!;
     expect(long.document_id).toBe("doc_long");
@@ -132,20 +175,22 @@ function checkDataset(dataset: Dataset) {
   }
   expect(data.stepOrder.map(step => step.stepId)).toEqual([
     "st_parse",
-    "st_classify",
+    ...(classify ? ["st_classify"] : []),
     ...extractSteps,
     "st_validate",
     "st_instruct",
   ]);
   const tabs = stepTabsFor(job, doc.steps, data);
+  const structureTab = classify ? "st_classify" : "layout:none";
   expect(tabs.map(tab => [tab.id, tab.kind])).toEqual([
+    ...(classify ? [] : [[structureTab, "structure"]]),
     ["st_parse", "parse"],
-    ["st_classify", "structure"],
+    ...(classify ? [[structureTab, "structure"]] : []),
     ...extractSteps.map(id => [id, "values"]),
     ["st_validate", "values"],
     ["st_instruct", "instruct"],
   ]);
-  expect(tabs.find(tab => tab.id === "st_classify")!.editable).toBe(true);
+  expect(tabs.find(tab => tab.id === structureTab)!.editable).toBe(true);
 
   // 파일 응답
   expect(dataset.files).toHaveLength(options.files);
@@ -426,7 +471,7 @@ describe("generateDataset", () => {
       const doc = readReviewDocument(JSON.stringify(extra.reviewDocument));
       const job = doc.jobs[0]!;
       expect(job.id).toBe(id);
-      expect(validateJob(doc, job)).toEqual([]);
+      expect(validateJob(doc, job, { baseJob: job })).toEqual([]);
       const refs = job.file_groups!.groups.flatMap(group =>
         group.files.map(file => file.file_ref),
       );
@@ -453,6 +498,179 @@ describe("generateDataset", () => {
       JSON.stringify(DEFAULT),
     );
     expect(DEFAULT.options).not.toHaveProperty("extraExtractStep");
+  });
+
+  it("overlap 을 끄면 옵션이 없던 때와 같은 출력이다", () => {
+    expect(JSON.stringify(generateDataset({ overlap: false }))).toBe(
+      JSON.stringify(DEFAULT),
+    );
+    expect(DEFAULT.options).not.toHaveProperty("overlap");
+  });
+
+  it("overlap 이면 문서 몇 쌍이 경계의 한 쪽을 함께 갖고 검증 오류가 없다", () => {
+    const shared = generateDataset({ overlap: true });
+    expect(shared.options).toHaveProperty("overlap", true);
+    // 난수를 더 쓰지 않으므로 문서 수·시작 쪽·긴 문서는 기본과 같다.
+    expect(shared.documents.map(d => [d.document_id, d.first])).toEqual(
+      DEFAULT.documents.map(d => [d.document_id, d.first]),
+    );
+    expect(shared.longDocumentIndex).toBe(DEFAULT.longDocumentIndex);
+    const pairs = shared.documents.flatMap((summary, index) => {
+      const following = shared.documents[index + 1];
+      return following && summary.last >= following.first
+        ? [[summary.document_id, following.document_id]]
+        : [];
+    });
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [index, summary] of shared.documents.entries()) {
+      const following = shared.documents[index + 1];
+      if (!following) continue;
+      // 겹치면 다음 문서의 첫 쪽 하나만 함께 가진다.
+      expect(summary.last).toBeLessThanOrEqual(following.first);
+    }
+    checkDataset(shared);
+
+    // 그룹 경계는 넘지 않는다.
+    const grouped = generateDataset({
+      pages: 660,
+      files: 3,
+      groups: 2,
+      overlap: true,
+    });
+    for (const [index, summary] of grouped.documents.entries()) {
+      const following = grouped.documents[index + 1];
+      if (following && summary.last >= following.first) {
+        expect(following.group).toBe(summary.group);
+      }
+    }
+    checkDataset(grouped);
+  });
+
+  it("overlapJob 을 주지 않으면 옵션이 없던 때와 같은 출력이다", () => {
+    expect(
+      JSON.stringify(generateDataset({ jobs: 3, overlapJob: undefined })),
+    ).toBe(JSON.stringify(generateDataset({ jobs: 3 })));
+    expect(generateDataset({ jobs: 3 }).options).not.toHaveProperty(
+      "overlapJob",
+    );
+  });
+
+  it("overlapJob 이면 그 복제 Job 만 겹침 구조이고 Job 1·다른 복제는 그대로다", () => {
+    const plain = generateDataset({ jobs: 3 });
+    const dataset = generateDataset({ jobs: 3, overlapJob: 3 });
+    const shared = generateDataset({ overlap: true, history: 0 });
+    // Job 1(이력 포함)·Job 2 는 옵션이 없을 때와 같다.
+    const { extraJobs, options, ...rest } = dataset;
+    const {
+      extraJobs: plainExtra,
+      options: plainOptions,
+      ...plainRest
+    } = plain;
+    expect(rest).toEqual(plainRest);
+    expect(options).toEqual({ ...plainOptions, overlapJob: 3 });
+    expect(extraJobs[0]).toEqual(plainExtra[0]);
+    // Job 3 은 겹침 데이터셋의 구조를 그대로 복제한다.
+    const overlapped = extraJobs[1]!;
+    expect(overlapped.ids.job).toBe("job_mock_0003");
+    expect(
+      JSON.stringify(overlapped.reviewDocument)
+        .split("job_mock_0003")
+        .join("job_mock_0001"),
+    ).toBe(JSON.stringify(shared.reviewDocument));
+    expect(overlapped.sourceJobRow).toEqual(plainExtra[1]!.sourceJobRow);
+    expect(overlapped.sourceJobFiles).toEqual(dataset.sourceJobFiles);
+    checkOverlapJob(overlapped);
+
+    expect(() => generateDataset({ jobs: 3, overlapJob: 1 })).toThrow(
+      RangeError,
+    );
+    expect(() => generateDataset({ jobs: 3, overlapJob: 4 })).toThrow(
+      RangeError,
+    );
+    expect(() => generateDataset({ jobs: 3, overlapJob: 2.5 })).toThrow(
+      TypeError,
+    );
+    expect(() =>
+      generateDataset({ jobs: 3, overlapJob: 2, classify: false }),
+    ).toThrow(RangeError);
+  });
+
+  it("GitHub Pages 데모 데이터셋은 Job 3 만 겹치고 검증 오류가 없다", () => {
+    const dataset = generateDataset(DEMO_DATASET_OPTIONS);
+    checkDataset(dataset);
+    const [second, third] = dataset.extraJobs;
+    const firstJob = readReviewDocument(JSON.stringify(dataset.reviewDocument))
+      .jobs[0]!;
+    // Job 1 은 이력이 있고 겹침이 없다(한 쪽 = 한 문서).
+    expect(dataset.history).not.toBeNull();
+    expect(placedPages(firstJob)).toBe(dataset.totalPages);
+    const secondDoc = readReviewDocument(
+      JSON.stringify(second!.reviewDocument),
+    );
+    const secondJob = secondDoc.jobs[0]!;
+    expect(validateJob(secondDoc, secondJob, { baseJob: secondJob })).toEqual(
+      [],
+    );
+    expect(placedPages(secondJob)).toBe(dataset.totalPages);
+    expect(third!.ids.job).toBe("job_mock_0003");
+    expect(checkOverlapJob(third!)).toBeGreaterThan(0);
+    // 이력은 Job 1 에만 있고 겹친 Job 은 기계 출력(base_version 0) 그대로다.
+    expect(
+      Object.values(versionsOf(third!.reviewDocument)).every(v => v === 0),
+    ).toBe(true);
+    expect(dataset.history!.job).toBe(dataset.ids.job);
+    // 복제가 Job id 를 모두 바꿔 Job 1 의 이력·저장 상태와 섞이지 않는다.
+    expect(JSON.stringify(third!.reviewDocument)).not.toContain(
+      dataset.ids.job,
+    );
+  });
+
+  it("classify 를 켜 두면 옵션이 없던 때와 같은 출력이다", () => {
+    expect(JSON.stringify(generateDataset({ classify: true }))).toBe(
+      JSON.stringify(DEFAULT),
+    );
+    expect(DEFAULT.options).not.toHaveProperty("classify");
+  });
+
+  it("classify: false 면 Classify Step 없이 문서를 묶은 Job 이고 한 페이지는 한 문서에만 있다", () => {
+    const plain = generateDataset({ classify: false });
+    expect(plain.options).toHaveProperty("classify", false);
+    expect(Object.keys(plain.steps)).not.toContain("st_classify");
+    // 난수를 더 쓰지 않으므로 문서 배치·라벨은 기본과 같다.
+    expect(plain.documents).toEqual(DEFAULT.documents);
+    const job = plain.reviewDocument.jobs[0]!;
+    expect(
+      job.file_groups.groups.every(group => group.layout_step_id === null),
+    ).toBe(true);
+    expect(job.output[0]).toMatchObject({ step_id: null });
+    expect(
+      plain.jobResponse.output.some(
+        message => message.step_id === "st_classify",
+      ),
+    ).toBe(false);
+    checkDataset(plain);
+
+    // 첫 문서 끝에 다음 문서의 첫 쪽을 더하면(겹침 데이터와 같은 모양) Classify 가 아니라서 두 문서의
+    // 겹침 오류다.
+    const [first, second] = plain.documents;
+    const overlapped = JSON.parse(
+      JSON.stringify(plain.reviewDocument),
+    ) as typeof plain.reviewDocument;
+    overlapped.jobs[0]!.output[0]!.content.documents![0]!.source_files = [
+      {
+        file_ref: `${plain.ids.job}#0`,
+        page_ranges: [[first!.first, second!.first]],
+      },
+    ];
+    const broken = readReviewDocument(JSON.stringify(overlapped));
+    const duplicates = validateJob(broken, broken.jobs[0]!).filter(
+      issue => issue.code === "duplicate_review_page",
+    );
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]!.where).toMatchObject({
+      kind: "page",
+      documentIds: [first!.document_id, second!.document_id],
+    });
   });
 
   it("extraExtractStep 이면 같은 타입 Extract Step 이 둘이고 검수 모델·Job 응답 파서가 그대로 읽는다", () => {
@@ -622,7 +840,7 @@ describe("seed 변경 이력", () => {
     );
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
-    expect(validateJob(doc, applied.job)).toEqual([]);
+    expect(validateJob(doc, applied.job, { baseJob: current })).toEqual([]);
   });
 
   it("history 0 이면 null 이고 base_version 이 전부 0", () => {

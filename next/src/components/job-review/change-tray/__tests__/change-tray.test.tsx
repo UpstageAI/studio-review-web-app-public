@@ -123,3 +123,35 @@ describe("ChangeTray DOM 계약", () => {
     ]);
   });
 });
+
+describe("ChangeTray 공유 줄", () => {
+  it("shared 가 있는 항목만 중립 표식 줄을 그린다", () => {
+    render(
+      <ChangeTray
+        groups={[
+          {
+            id: "doc_1",
+            documentLabel: "Invoice",
+            items: [
+              {
+                id: "a",
+                text: "2쪽을 Receipt 문서에도 넣음",
+                shared: "2쪽 · Receipt 문서와 함께 가짐",
+              },
+              { id: "b", text: "라벨 바꿈" },
+            ],
+          },
+        ]}
+        onRevert={() => {}}
+        summary={[]}
+        emptyHint={[]}
+        labels={LABELS}
+        testId="tray"
+      />,
+    );
+    const shared = screen.getAllByTestId("tray-item-shared");
+    expect(shared).toHaveLength(1);
+    expect(shared[0]).toHaveTextContent("2쪽 · Receipt 문서와 함께 가짐");
+    expect(shared[0]).toHaveClass("bg-muted", "text-muted-foreground");
+  });
+});

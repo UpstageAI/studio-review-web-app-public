@@ -26,8 +26,13 @@ export type DragPayload =
     }
   | { kind: "strip"; documentId: string; groupId: string; index: number };
 
-export function startDrag(event: DragEvent<HTMLElement>, payload: DragPayload) {
-  startDragWith(event, DRAG_MIME, payload);
+/** drag 를 시작한다. `allowCopy` 면 `effectAllowed` 가 `"copyMove"`(Alt 끌기로 복사할 수 있을 때). */
+export function startDrag(
+  event: DragEvent<HTMLElement>,
+  payload: DragPayload,
+  allowCopy = false,
+) {
+  startDragWith(event, DRAG_MIME, payload, allowCopy);
 }
 
 /** 이 필름스트립에서 시작한 drag 인가(파일·텍스트 drop 은 받지 않는다). */
@@ -61,13 +66,18 @@ export type PageDropVerdict =
 
 export interface PageDropInput {
   /** 끌고 있는 페이지. `documentId: null` 은 제외 띠의 페이지다. */
-  drag: { documentId: string | null; groupId: string; index: number };
+  drag: {
+    documentId: string | null;
+    pageKey: string;
+    groupId: string;
+    index: number;
+  };
   /** 놓을 띠(문서). */
   strip: {
     documentId: string;
     groupId: string;
     locked?: boolean;
-    pages: { readonly length: number };
+    pages: readonly { key: string }[];
   };
   /** 포인터가 가리키는 위치(펼친 띠·전체 보기). 접힌 띠(`side` 가 있을 때)는 쓰지 않는다. */
   index: number;
@@ -79,7 +89,8 @@ export interface PageDropInput {
 }
 
 /**
- * 페이지 drop 판정. 잠긴 문서가 먼저, 그다음 다른 파일 그룹을 거부한다. 같은 문서 안에서는 접힌 띠면
+ * 페이지 drop 판정. 잠긴 문서가 먼저, 그다음 다른 파일 그룹, 그다음 다른 곳(다른 문서·제외 띠)에서 온
+ * 페이지를 띠 문서가 이미 가졌으면 거부한다. 같은 문서 안에서는 접힌 띠면
  * 숨은 쪽으로 들어가므로(썸네일 메뉴도 같은 이유로 좌·우 이동을 뺀다), 그 밖에는 자리가 그대로면
  * 사유 없이 거부한다.
  */
@@ -89,7 +100,11 @@ export function pageDropVerdict({
   index,
   side,
 }: PageDropInput): PageDropVerdict {
-  const reason = pageDropRejectReason(strip, [drag.groupId]);
+  const reason = pageDropRejectReason(
+    strip,
+    [drag.groupId],
+    drag.documentId === strip.documentId ? [] : [drag.pageKey],
+  );
   if (reason) return { ok: false, reason };
   const at =
     side === undefined ? index : side === "end" ? strip.pages.length : 0;

@@ -11,6 +11,8 @@ import { LabelField, LabelText } from "../shared/label-field";
 import {
   documentMenuItems,
   excludedPageMenuItems,
+  MENU_CONTENT_CLASS_NAME,
+  pageTargetChildren,
   type StructureMenuItem,
 } from "../shared/menu";
 import { tid } from "../shared/test-id";
@@ -46,6 +48,7 @@ type StripProps = Partial<
     FilmstripCallbacks,
     | "onReorderPage"
     | "onMovePage"
+    | "onCopyPage"
     | "onSplit"
     | "onMergeInto"
     | "onReorderDocument"
@@ -75,6 +78,8 @@ type StripProps = Partial<
     commitLabelOnUnmount: boolean;
     testId?: string;
     handlers: DragHandlers;
+    /** 복사가 켜졌을 때 끌 수 있는 썸네일의 낭독기용 설명 요소 id. */
+    copyHintId?: string;
     /** 띠 메뉴 버튼을 문서 id 로 등록한다. 돌려준 함수는 등록을 지운다. */
     registerMenuButton: (
       documentId: string,
@@ -108,6 +113,8 @@ export function Strip({
   handlers,
   onReorderPage,
   onMovePage,
+  onCopyPage,
+  copyHintId,
   onSplit,
   onMergeInto,
   onReorderDocument,
@@ -132,7 +139,9 @@ export function Strip({
   const canDragDocument =
     Boolean(onReorderDocument || onMergeInto) &&
     labels.dragDocument !== undefined;
-  const canDragPage = Boolean(onReorderPage || onMovePage || onExcludePage);
+  const canDragPage = Boolean(
+    onReorderPage || onMovePage || onExcludePage || onCopyPage,
+  );
   const splitAfter = onSplit ? labels.splitAfter : undefined;
   const labelFieldLabels =
     onLabelChange &&
@@ -160,12 +169,12 @@ export function Strip({
     },
   });
   const others = strips
-    .map((item, position) => ({ item, position }))
+    .map((document, position) => ({ index: position, document }))
     .filter(
-      ({ item }) =>
-        item.documentId !== strip.documentId &&
-        item.groupId === strip.groupId &&
-        !item.locked,
+      ({ document }) =>
+        document.documentId !== strip.documentId &&
+        document.groupId === strip.groupId &&
+        !document.locked,
     );
   const target = handlers.target;
   const pageTarget =
@@ -190,8 +199,23 @@ export function Strip({
   const rejectedText = rejectedTarget
     ? rejectedTarget.reason === "locked"
       ? labels.dropRejectedLocked
-      : labels.dropRejected
+      : rejectedTarget.reason === "duplicate"
+        ? labels.dropRejectedDuplicate
+        : labels.dropRejected
     : undefined;
+  // 복사가 켜졌을 때 다른 문서의 페이지를 이 띠에 놓으려 하면 옮기기·함께 두기 중 무엇인지 알린다.
+  const dragged = handlers.drag;
+  const modeText =
+    onCopyPage &&
+    labels.copy &&
+    pageTarget?.ok === true &&
+    dragged?.kind === "page" &&
+    dragged.documentId !== null &&
+    dragged.documentId !== strip.documentId
+      ? pageTarget.copy
+        ? labels.copy.dropCopy
+        : labels.copy.dropMove
+      : undefined;
 
   /** 썸네일 앞 분리 자리: 앞 페이지가 있고 `onSplit`·`labels.splitAfter` 가 있으면 ✂. */
   const splitSlot = (position: number, slot: PageSlot): ReactNode => {
@@ -213,7 +237,10 @@ export function Strip({
     ) : null;
   };
 
-  /** 썸네일 메뉴 항목(왼쪽으로·오른쪽으로·다른 문서로 ▸·제외). 콜백과 문구가 있는 항목만. */
+  /**
+   * 썸네일 메뉴 항목(왼쪽으로·오른쪽으로·다른 문서로 ▸·다른 문서에도 넣기 ▸·제외). 콜백과 문구가 있는
+   * 항목만.
+   */
   const pageMenu = (
     page: StructurePage,
     position: number,
@@ -246,17 +273,24 @@ export function Strip({
         id: "move",
         label: labels.moveToDocument,
         empty: labels.noOtherDocument,
-        children: others.map(({ item, position: at }) => ({
-          id: item.documentId,
-          label: option(at + 1, item.label),
-          onSelect: () =>
-            onMovePage(
-              strip.documentId,
-              page.key,
-              item.documentId,
-              item.pages.length,
-            ),
-        })),
+        children: pageTargetChildren(page.key, others, option, (to, at) =>
+          onMovePage(strip.documentId, page.key, to, at),
+        ),
+      });
+    }
+    if (
+      onCopyPage &&
+      labels.copy &&
+      option &&
+      labels.noOtherDocument !== undefined
+    ) {
+      items.push({
+        id: "copy",
+        label: labels.copy.toDocument,
+        empty: labels.noOtherDocument,
+        children: pageTargetChildren(page.key, others, option, (to, at) =>
+          onCopyPage(strip.documentId, page.key, to, at),
+        ),
       });
     }
     if (onExcludePage && labels.excludePage !== undefined) {
@@ -362,7 +396,10 @@ export function Strip({
                 ⋯
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent
+              align="end"
+              className={MENU_CONTENT_CLASS_NAME}
+            >
               {documentMenu.map(item => (
                 <DropdownMenuItem
                   key={item.id}
@@ -430,6 +467,7 @@ export function Strip({
                 }
                 disabled={inert}
                 draggable={canDragPage}
+                describedBy={canDragPage ? copyHintId : undefined}
                 labels={labels}
                 testId={testId}
                 onClick={
@@ -451,7 +489,7 @@ export function Strip({
                     groupId: strip.groupId,
                     index: position,
                   };
-                  startDrag(event, payload);
+                  startDrag(event, payload, Boolean(onCopyPage));
                   handlers.begin(payload);
                 }}
                 onDragEnd={handlers.end}
@@ -476,6 +514,8 @@ export function Strip({
           <span role="status" className="text-destructive">
             {rejectedText}
           </span>
+        ) : modeText !== undefined ? (
+          <span role="status">{modeText}</span>
         ) : null}
       </p>
     </section>
@@ -672,7 +712,10 @@ export function UnplacedLane({
                         ?
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
+                    <DropdownMenuContent
+                      align="start"
+                      className={MENU_CONTENT_CLASS_NAME}
+                    >
                       <DropdownMenuItem
                         onSelect={() => onRestoreToNewDocument(page.key)}
                         data-testid={tid(testId, "unplaced-menu-new-document")}

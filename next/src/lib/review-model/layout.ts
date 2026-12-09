@@ -1,3 +1,4 @@
+import { isClassifyStepType } from "./step-names";
 import {
   isResult,
   type FileGroup,
@@ -60,6 +61,22 @@ export function documentsOf(job: ReviewJob): readonly LocatedDocument[] {
       document,
     })),
   );
+}
+
+/**
+ * 그룹의 문서끼리 같은 페이지를 함께 가질 수 있는가. 그룹의 문서 배치 보기가 Classify Step 일 때만
+ * 허용한다(서버와 같은 판정 — split 설정은 보지 않는다). `doc` 이 없으면 Step 종류를 알 수 없으므로
+ * 허용하지 않는다.
+ */
+export function allowsSharedPages(
+  doc: ReviewDocument | undefined,
+  group: FileGroup,
+): boolean {
+  const stepId = group.layout_step_id;
+  if (!doc || stepId === null || !Object.hasOwn(doc.steps, stepId)) {
+    return false;
+  }
+  return isClassifyStepType(doc.steps[stepId]?.type);
 }
 
 export function groupOf(job: ReviewJob, groupId: string): FileGroup | null {

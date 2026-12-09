@@ -4,12 +4,14 @@ import type {
   StructureDocument,
 } from "@/components/studio-ui-kit/structure-editor";
 import {
+  allowsSharedPages,
   documentsOf,
   flattenPages,
   flattenSources,
   formatPageRanges,
   groupOfFile,
   labelChoices,
+  layouts,
   moveFile,
   pageKey,
   parsePageRangeText,
@@ -73,6 +75,74 @@ function thumbnailOf(
 }
 
 /**
+ * Job 의 문서끼리 같은 페이지를 함께 가질 수 있는가(복사 조작을 보일지). 구성 편집은 문서 배치 보기가
+ * 하나인 Job 에서만 열리므로 Job 에 값 하나다. 그룹이 여럿이면 하나라도 허용하지 않을 때 제약으로 본다.
+ */
+export function jobAllowsSharedPages(
+  doc: ReviewDocument | undefined,
+  job: ReviewJob | null | undefined,
+): boolean {
+  const groups = job?.file_groups?.groups ?? [];
+  return (
+    groups.length > 0 && groups.every(group => allowsSharedPages(doc, group))
+  );
+}
+
+/**
+ * 공유 허용 그룹에서 제외 안 된 문서 둘 이상이 함께 가진 페이지: 문서 id → 페이지 키. 검증 결과가
+ * 아니라 Job 에서 바로 센다(공유는 오류가 아니라 검증에 나오지 않는다).
+ */
+export function sharedPagesByDocument(
+  doc: ReviewDocument | undefined,
+  job: ReviewJob,
+): Map<string, Set<string>> {
+  const allowed = new Set(
+    (job.file_groups?.groups ?? [])
+      .filter(group => allowsSharedPages(doc, group))
+      .map(group => group.group_id),
+  );
+  const result = new Map<string, Set<string>>();
+  if (allowed.size === 0) return result;
+  const excludedDocuments = new Set(job.file_groups?.excluded_documents ?? []);
+  for (const layout of layouts(job)) {
+    const holders = new Map<string, string[]>();
+    for (const document of layout.content.documents) {
+      if (!allowed.has(document.group_id)) continue;
+      if (excludedDocuments.has(document.document_id)) continue;
+      const keys = new Set(
+        safePages(() => flattenPages(document)).map(ref => pageKey(ref)),
+      );
+      for (const key of keys) {
+        const list = holders.get(key);
+        if (list) list.push(document.document_id);
+        else holders.set(key, [document.document_id]);
+      }
+    }
+    for (const [key, documentIds] of holders) {
+      if (documentIds.length < 2) continue;
+      for (const id of documentIds) {
+        const set = result.get(id) ?? new Set<string>();
+        set.add(key);
+        result.set(id, set);
+      }
+    }
+  }
+  return result;
+}
+
+/** 공유 페이지 수(페이지마다 한 번). */
+export function sharedPageCount(
+  doc: ReviewDocument | undefined,
+  job: ReviewJob,
+): number {
+  const keys = new Set<string>();
+  for (const set of sharedPagesByDocument(doc, job).values()) {
+    for (const key of set) keys.add(key);
+  }
+  return keys.size;
+}
+
+/**
  * 필름스트립에 넘길 띠·제외 띠·빈 자리를 편집 중인 Job 과 저장 전 검증에서 만든다.
  * 문서 배치 보기가 하나인 Job 을 전제로 한다(여럿이면 구성 편집을 열지 않는다).
  * 페이지 키는 편집 모델의 `pageKey`(`file_ref:page`).
@@ -119,10 +189,13 @@ export function buildStructureView({
   }
 
   const excludedDocuments = new Set(job.file_groups?.excluded_documents ?? []);
+  // 공유 페이지: 오류가 아니라 중립 표식. 같은 페이지에 겹침 오류가 있으면 오류 표시만 둔다.
+  const sharedByDocument = sharedPagesByDocument(doc, job);
   const strips: StructureDocument[] = documentsOf(job)
     .filter(item => layoutStepId === undefined || item.stepId === layoutStepId)
     .map(({ stepId, document }) => {
       const overlaps = overlapByDocument.get(document.document_id);
+      const shared = sharedByDocument.get(document.document_id);
       const choices = labelChoices(doc, job, document.document_id, stepId);
       const pages: StructurePage[] = safePages(() =>
         flattenPages(document),
@@ -133,7 +206,11 @@ export function buildStructureView({
           fileRef: ref.file_ref,
           page: ref.page,
           thumbnailUrl: thumbnailOf(files, ref),
-          ...(overlaps?.has(key) ? { issue: "overlap" as const } : {}),
+          ...(overlaps?.has(key)
+            ? { issue: "overlap" as const }
+            : shared?.has(key)
+              ? { shared: true }
+              : {}),
         };
       });
       return {
@@ -237,6 +314,8 @@ const DROP_REASONS = [
   "depends_on_reverted",
   "invalid_page_ranges",
   "mixed_file_document",
+  "page_already_in_target",
+  "shared_pages_not_allowed",
 ] as const satisfies readonly DropReason[];
 
 export function isKnownDropReason(

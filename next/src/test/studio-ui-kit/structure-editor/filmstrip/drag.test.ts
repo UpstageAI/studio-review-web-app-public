@@ -11,11 +11,14 @@ const strip = (
   documentId,
   groupId: extra.groupId ?? "g1",
   locked: extra.locked,
-  pages: { length: pages },
+  pages: Array.from({ length: pages }, (_, index) => ({
+    key: `${documentId}:${index}`,
+  })),
 });
 
 const pageOf = (documentId: string | null, index: number, groupId = "g1") => ({
   documentId,
+  pageKey: `${documentId ?? "excluded"}:${index}`,
   groupId,
   index,
 });
@@ -164,6 +167,23 @@ describe("pageDropVerdict — 펼친 띠·전체 보기", () => {
         index: 1,
       }),
     ).toEqual({ ok: false, reason: "group" });
+  });
+
+  it("다른 문서·제외 띠에서 온 페이지를 띠 문서가 이미 가졌으면 duplicate 로 거부한다", () => {
+    const owned = { ...pageOf("b", 0), pageKey: "a:2" };
+    expect(
+      pageDropVerdict({ drag: owned, strip: strip("a", 5), index: 1 }),
+    ).toEqual({ ok: false, reason: "duplicate" });
+    const excluded = { ...pageOf(null, 0), pageKey: "a:2" };
+    expect(
+      pageDropVerdict({ drag: excluded, strip: strip("a", 5), index: 1 }),
+    ).toEqual({ ok: false, reason: "duplicate" });
+  });
+
+  it("같은 문서 안 순서 바꾸기는 duplicate 로 보지 않는다", () => {
+    expect(
+      pageDropVerdict({ drag: pageOf("a", 1), strip: strip("a", 5), index: 4 }),
+    ).toEqual({ ok: true, index: 4 });
   });
 });
 

@@ -29,6 +29,16 @@ export interface StructureEditorCallbacks {
     toIndex: number,
   ) => void;
   onLabelChange: (documentId: string, label: string | null) => void;
+  /**
+   * 다른 문서에도 넣기(원본 문서에도 남는다). `toIndex` 는 대상 문서 기준(0-based). 이 콜백을 넘기고
+   * view 의 `exclusivePages` 가 아닐 때만 복사 메뉴와 Alt(Option) 끌기를 그린다.
+   */
+  onCopyPage?: (
+    fromDocumentId: string,
+    pageKey: string,
+    toDocumentId: string,
+    toIndex: number,
+  ) => void;
   /** 문서를 제외한다(문서 자리는 남는다). */
   onExcludeDocument?: (documentId: string) => void;
   /** 제외한 문서를 되돌린다. */

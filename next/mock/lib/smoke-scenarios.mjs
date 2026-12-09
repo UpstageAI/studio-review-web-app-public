@@ -79,6 +79,13 @@ function stepIdOf(index, type) {
   );
 }
 
+/**
+ * 문서끼리 페이지를 함께 가질 수 있는 Job 인가(Classify Step 이 문서를 나눈 Job). 그런 Job 은 썸네일·셀
+ * 메뉴에 "다른 문서에도 넣기 ▸" 가 하나 더 있고 정리 화면에 Alt 안내 줄·선택 바 넣기 버튼이 있다.
+ */
+export const sharesPages = index =>
+  stepIdOf(index, "document-classify") !== null;
+
 export function longDocument(index) {
   const at = index.longDocumentIndex;
   return at === null || at === undefined
@@ -189,8 +196,14 @@ const tableReviewStatuses = page =>
       badges.map(badge => badge.getAttribute("data-status")),
     );
 
+/** Classify 없이 문서를 묶은 Job 의 구성 탭 id(`NO_LAYOUT_STEP_TAB_ID`). */
+const NO_LAYOUT_TAB_ID = "layout:none";
+
 async function openTab({ page, config }, stepType) {
-  const stepId = stepIdOf(config.index, stepType);
+  // 구성 탭을 찾는데 Classify Step 이 없으면(`--no-classify`) 분류 없는 보기 탭을 연다.
+  const stepId =
+    stepIdOf(config.index, stepType) ??
+    (stepType === "document-classify" ? NO_LAYOUT_TAB_ID : null);
   if (!stepId) throw new Error(`index.json 에 ${stepType} step 이 없습니다`);
   await page.getByTestId(`job-review-step-tab-${stepId}`).click();
 }
@@ -279,9 +292,16 @@ const dispatchPageHide = page =>
  * 필름스트립·페이지 격자 DnD 를 합성한다. Playwright `dragTo` 는 HTML5 DnD 를 일으키지 못하므로 같은
  * `DataTransfer` 로 dragstart → dragenter/dragover(두 번, 사이에 React 상태 반영) → drop 을 보낸다.
  * 포인터 좌표는 그 요소의 가운데로 둔다(0,0 이면 가장자리 자동 스크롤이 창 밖으로 간다).
- * `whileOver` 가 있으면 drop 직전(끌어 올린 채) 불러 그때의 화면을 읽게 한다.
+ * `whileOver` 가 있으면 drop 직전(끌어 올린 채) 불러 그때의 화면을 읽게 한다. `keys` 는 dragover·drop 에
+ * 실을 보조 키(`{ altKey: true }` 면 Alt(Option) 를 누른 채 끈 것).
  */
-async function syntheticDrag(page, source, target, whileOver = null) {
+async function syntheticDrag(
+  page,
+  source,
+  target,
+  whileOver = null,
+  keys = {},
+) {
   const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
   const centerOf = async element => {
     const box = await element.boundingBox();
@@ -294,7 +314,7 @@ async function syntheticDrag(page, source, target, whileOver = null) {
     ...(await centerOf(source)),
   });
   await sleep(100);
-  const over = { dataTransfer, ...(await centerOf(target)) };
+  const over = { dataTransfer, ...keys, ...(await centerOf(target)) };
   await target.dispatchEvent("dragenter", over);
   await target.dispatchEvent("dragover", over);
   await sleep(100);
@@ -868,7 +888,9 @@ async function filmstrip(ctx) {
     `띠 ${await strips.count()}`,
   );
 
-  // 접힌 이웃 띠의 썸네일 메뉴는 "옮기기…"·"제외" 둘, 펼친 띠는 넷.
+  // 접힌 이웃 띠의 썸네일 메뉴는 "옮기기…"·"제외" 둘, 펼친 띠는 넷. 문서끼리 페이지를 함께 가질 수 있는
+  // Job 이면 "다른 문서에도 넣기 ▸" 가 하나씩 더 있다.
+  const copyItem = sharesPages(config.index) ? 1 : 0;
   const menuItems = page.locator(
     '[role="menuitem"][data-testid^="job-review-filmstrip-page-menu-"]',
   );
@@ -890,12 +912,16 @@ async function filmstrip(ctx) {
     const collapsed = await menuCount(previousDoc.document_id);
     report(
       "collapsed-strip-menu-two-items",
-      collapsed === 2,
+      collapsed === 2 + copyItem,
       `${collapsed} 개`,
     );
   }
   const expanded = await menuCount(long.document_id);
-  report("expanded-strip-menu-four-items", expanded === 4, `${expanded} 개`);
+  report(
+    "expanded-strip-menu-four-items",
+    expanded === 4 + copyItem,
+    `${expanded} 개`,
+  );
 
   // 접힌 이웃 띠(앞 문서, 끝 몇 쪽만 보임)의 자기 페이지를 같은 띠에 놓으면 아무것도 바뀌지 않는다
   // (포인터와 무관하게 끝으로 옮겨지면 안 된다). 보이는 첫 칸을 끌어 그 띠의 썸네일 줄에 놓는다.
@@ -1040,6 +1066,14 @@ async function filmstrip(ctx) {
     .first();
   await range.fill(`${long.first}-${long.last - 1}`);
   await range.press("Tab");
+  // 위 합치기로 문서 순서가 당겨져 이 범위가 다른 문서의 페이지를 가져오면, 페이지를 함께 가질 수 있는
+  // Job 은 옮기기 / 함께 두기를 먼저 묻는다. 기본(옮기기)으로 적용한다.
+  const overlapApply = page.getByTestId(
+    "job-review-structure-ranges-overlap-button-apply",
+  );
+  if (await eventually(async () => (await overlapApply.count()) > 0, 500)) {
+    await overlapApply.click();
+  }
   report(
     "unplaced-lane-opens",
     await eventually(
@@ -1381,84 +1415,98 @@ async function structureLabel(ctx) {
       () => document.activeElement?.getAttribute("data-testid") ?? null,
     );
   await openJob(ctx, {}, "document-classify");
-  const select = page.getByTestId("job-review-structure-label-select");
-  await select.waitFor();
-  const options = page.locator(
-    '[role="option"][data-testid^="job-review-structure-option-"]',
-  );
-  const original = ((await select.textContent()) ?? "").trim();
-  const changesBefore = await changeCountOf(page);
-  await select.click();
-  await eventually(async () => (await options.count()) > 0, 2000);
-  const target = options.and(page.locator(':not([aria-selected="true"])'));
-  const picked = ((await target.first().textContent()) ?? "").trim();
-  await target.first().click();
-  const changed =
-    (await eventually(
-      async () => (await changeCountOf(page)) === changesBefore + 1,
-    )) &&
-    (await eventually(
-      async () => ((await select.textContent()) ?? "").trim() === picked,
-    ));
-  report(
-    "panel-select-changes-label",
-    changed,
-    `"${original}" → "${((await select.textContent()) ?? "").trim()}", 변경 ${changesBefore} → ${await changeCountOf(page)}`,
-  );
-  await select.click();
-  await eventually(async () => (await options.count()) > 0, 2000);
-  const back = options.filter({ hasText: original });
-  if ((await back.count()) === 0) {
-    // 라벨이 없던 문서는 라벨을 고른 뒤 "(라벨 없음)" 항목이 사라져 되돌릴 수 없다.
-    await page.keyboard.press("Escape");
-    skip("panel-select-restores-label", `되돌릴 항목 없음("${original}")`);
-  } else {
-    await back.first().click();
+  // Classify 가 없는 Job 은 라벨 목록이 없어 처음부터 자유 입력 칸이다(select 확인은 건너뛴다).
+  if (sharesPages(ctx.config.index)) {
+    const select = page.getByTestId("job-review-structure-label-select");
+    await select.waitFor();
+    const options = page.locator(
+      '[role="option"][data-testid^="job-review-structure-option-"]',
+    );
+    const original = ((await select.textContent()) ?? "").trim();
+    const changesBefore = await changeCountOf(page);
+    await select.click();
+    await eventually(async () => (await options.count()) > 0, 2000);
+    const target = options.and(page.locator(':not([aria-selected="true"])'));
+    const picked = ((await target.first().textContent()) ?? "").trim();
+    await target.first().click();
+    const changed =
+      (await eventually(
+        async () => (await changeCountOf(page)) === changesBefore + 1,
+      )) &&
+      (await eventually(
+        async () => ((await select.textContent()) ?? "").trim() === picked,
+      ));
     report(
-      "panel-select-restores-label",
-      await eventually(
-        async () => ((await select.textContent()) ?? "").trim() === original,
-      ),
-      `"${((await select.textContent()) ?? "").trim()}"`,
+      "panel-select-changes-label",
+      changed,
+      `"${original}" → "${((await select.textContent()) ?? "").trim()}", 변경 ${changesBefore} → ${await changeCountOf(page)}`,
     );
-  }
+    await select.click();
+    await eventually(async () => (await options.count()) > 0, 2000);
+    const back = options.filter({ hasText: original });
+    if ((await back.count()) === 0) {
+      // 라벨이 없던 문서는 라벨을 고른 뒤 "(라벨 없음)" 항목이 사라져 되돌릴 수 없다.
+      await page.keyboard.press("Escape");
+      skip("panel-select-restores-label", `되돌릴 항목 없음("${original}")`);
+    } else {
+      await back.first().click();
+      report(
+        "panel-select-restores-label",
+        await eventually(
+          async () => ((await select.textContent()) ?? "").trim() === original,
+        ),
+        `"${((await select.textContent()) ?? "").trim()}"`,
+      );
+    }
 
-  // 새 문서로 분리 대화 상자: 라벨 칸 하나, 라벨을 고르고 취소하면 변경 수 그대로.
-  const changesBeforeDialog = await changeCountOf(page);
-  await page.getByTestId("job-review-structure-button-new-document").click();
-  const dialog = page.getByTestId("job-review-new-document-dialog");
-  await dialog.waitFor();
-  const dialogSelect = page.getByTestId("job-review-new-document-label-select");
-  const selects = await dialogSelect.count();
-  const inputs = await page
-    .getByTestId("job-review-new-document-label-input")
-    .count();
-  let chosen = null;
-  if (selects === 1) {
-    await dialogSelect.click();
-    const dialogOptions = page.locator(
-      '[role="option"][data-testid^="job-review-new-document-option-label-"]',
+    // 새 문서로 분리 대화 상자: 라벨 칸 하나, 라벨을 고르고 취소하면 변경 수 그대로.
+    const changesBeforeDialog = await changeCountOf(page);
+    await page.getByTestId("job-review-structure-button-new-document").click();
+    const dialog = page.getByTestId("job-review-new-document-dialog");
+    await dialog.waitFor();
+    const dialogSelect = page.getByTestId(
+      "job-review-new-document-label-select",
     );
-    await eventually(async () => (await dialogOptions.count()) > 0, 2000);
-    chosen = ((await dialogOptions.first().textContent()) ?? "").trim();
-    await dialogOptions.first().click();
-    await eventually(
-      async () => ((await dialogSelect.textContent()) ?? "").trim() === chosen,
+    const selects = await dialogSelect.count();
+    const inputs = await page
+      .getByTestId("job-review-new-document-label-input")
+      .count();
+    let chosen = null;
+    if (selects === 1) {
+      await dialogSelect.click();
+      const dialogOptions = page.locator(
+        '[role="option"][data-testid^="job-review-new-document-option-label-"]',
+      );
+      await eventually(async () => (await dialogOptions.count()) > 0, 2000);
+      chosen = ((await dialogOptions.first().textContent()) ?? "").trim();
+      await dialogOptions.first().click();
+      await eventually(
+        async () =>
+          ((await dialogSelect.textContent()) ?? "").trim() === chosen,
+      );
+    }
+    const shown = ((await dialogSelect.textContent()) ?? "").trim();
+    await page.getByTestId("job-review-new-document-button-cancel").click();
+    const closed = await eventually(async () => (await dialog.count()) === 0);
+    report(
+      "new-document-label-select-cancel",
+      selects === 1 &&
+        inputs === 0 &&
+        chosen !== null &&
+        shown === chosen &&
+        closed &&
+        (await changeCountOf(page)) === changesBeforeDialog,
+      `select ${selects}, input ${inputs}, 고른 값 "${chosen}" 표시 "${shown}", 닫힘 ${closed}, 변경 ${changesBeforeDialog} → ${await changeCountOf(page)}`,
     );
+  } else {
+    for (const check of [
+      "panel-select-changes-label",
+      "panel-select-restores-label",
+      "new-document-label-select-cancel",
+    ]) {
+      skip(check, "Classify Step 이 없어 라벨 목록이 없음");
+    }
   }
-  const shown = ((await dialogSelect.textContent()) ?? "").trim();
-  await page.getByTestId("job-review-new-document-button-cancel").click();
-  const closed = await eventually(async () => (await dialog.count()) === 0);
-  report(
-    "new-document-label-select-cancel",
-    selects === 1 &&
-      inputs === 0 &&
-      chosen !== null &&
-      shown === chosen &&
-      closed &&
-      (await changeCountOf(page)) === changesBeforeDialog,
-    `select ${selects}, input ${inputs}, 고른 값 "${chosen}" 표시 "${shown}", 닫힘 ${closed}, 변경 ${changesBeforeDialog} → ${await changeCountOf(page)}`,
-  );
 
   // 라벨 목록이 없는 설정: 자유 입력 칸.
   await withoutLabelChoices(page);
@@ -4171,7 +4219,14 @@ async function defaults(ctx) {
   const { index } = config;
   await openJob(ctx);
   const tabCount = type =>
-    page.getByTestId(`job-review-step-tab-${stepIdOf(index, type)}`).count();
+    page
+      .getByTestId(
+        `job-review-step-tab-${
+          stepIdOf(index, type) ??
+          (type === "document-classify" ? NO_LAYOUT_TAB_ID : null)
+        }`,
+      )
+      .count();
   report(
     "view-only-steps-hidden",
     (await tabCount("document-parse")) === 0 &&
@@ -4192,7 +4247,10 @@ async function defaults(ctx) {
   );
 
   await openTab(ctx, "document-classify");
-  await page.waitForSelector(byTestId("job-review-structure-label-select"));
+  // Classify 가 없는 Job 은 라벨 목록이 없어 라벨 칸이 select 대신 자유 입력이다.
+  await page.waitForSelector(
+    `${byTestId("job-review-structure-label-select")}, ${byTestId("job-review-structure-label-input")}`,
+  );
   const counts = async ids =>
     Object.fromEntries(
       await Promise.all(
@@ -4534,7 +4592,8 @@ async function organizer(ctx) {
       "뒤 문서가 있는 3 쪽 이상 문서를 창에 그리지 못함",
     );
   } else {
-    // 문서 셀 ⋯ 메뉴는 앞으로·뒤로·다른 문서로 ▸·이 페이지 앞에서 나누기·제외 다섯.
+    // 문서 셀 ⋯ 메뉴는 앞으로·뒤로·다른 문서로 ▸·이 페이지 앞에서 나누기·제외 다섯. 문서끼리 페이지를
+    // 함께 가질 수 있는 Job 이면 "다른 문서에도 넣기 ▸" 까지 여섯.
     await cellRoots(subject.document_id)
       .first()
       .getByTestId("job-review-organizer-cell-menu-open")
@@ -4543,7 +4602,11 @@ async function organizer(ctx) {
     const five = await menuItems.count();
     await page.keyboard.press("Escape");
     await menuClosed();
-    report("cell-menu-five-items", five === 5, `${five} 개`);
+    report(
+      "cell-menu-five-items",
+      five === 5 + (sharesPages(config.index) ? 1 : 0),
+      `${five} 개`,
+    );
 
     // 메뉴 "이 페이지 제외" → 제외 칸 셀 +1(맨 아래) → 그 셀 메뉴 "문서로 되돌리기 ▸ 원래 문서" → 원복.
     await toBottom();
@@ -4719,28 +4782,33 @@ async function organizer(ctx) {
     .click();
   await dialog.waitFor({ state: "hidden" });
 
-  // 머리 라벨 select 를 다른 값으로 바꾸면 변경 사항이 하나 는다.
-  const changesBefore = await changeCount();
-  const labelSelect = lastHeader.getByTestId(
-    "job-review-organizer-label-select",
-  );
-  const currentLabel = await labelSelect.inputValue();
-  const otherLabel = (
-    await labelSelect.evaluate(select =>
-      [...select.options].map(option => option.value),
-    )
-  ).find(value => value !== currentLabel && value !== "\u0000");
-  await labelSelect.selectOption(otherLabel);
-  report(
-    "label-select-changes",
-    (await eventually(
-      async () => (await labelSelect.inputValue()) === otherLabel,
-    )) &&
+  // 머리 라벨 select 를 다른 값으로 바꾸면 변경 사항이 하나 는다. Classify 가 없는 Job 은 라벨 목록이 없어
+  // 자유 입력이므로 건너뛴다(자유 입력은 structure-label 이 본다).
+  if (!sharesPages(config.index)) {
+    skip("label-select-changes", "라벨 목록이 없는 Job(Classify 없음)");
+  } else {
+    const changesBefore = await changeCount();
+    const labelSelect = lastHeader.getByTestId(
+      "job-review-organizer-label-select",
+    );
+    const currentLabel = await labelSelect.inputValue();
+    const otherLabel = (
+      await labelSelect.evaluate(select =>
+        [...select.options].map(option => option.value),
+      )
+    ).find(value => value !== currentLabel && value !== "\u0000");
+    await labelSelect.selectOption(otherLabel);
+    report(
+      "label-select-changes",
       (await eventually(
-        async () => (await changeCount()) === changesBefore + 1,
-      )),
-    `라벨 ${currentLabel} → ${otherLabel}, 변경 ${changesBefore} → ${await changeCount()}`,
-  );
+        async () => (await labelSelect.inputValue()) === otherLabel,
+      )) &&
+        (await eventually(
+          async () => (await changeCount()) === changesBefore + 1,
+        )),
+      `라벨 ${currentLabel} → ${otherLabel}, 변경 ${changesBefore} → ${await changeCount()}`,
+    );
+  }
 
   // ── 여러 장 선택: Shift 범위·일괄 제외·문서를 넘는 ⌘/Ctrl 토글 → 새 문서로·옮기기…·Esc ──────
 
@@ -5456,13 +5524,16 @@ async function organizer(ctx) {
     `끄는 중 ✂ 숨김 ${staleHidden}, 포인터 이동 뒤 ✂ ${await splitButtons.count()}`,
   );
 
-  // 뷰어 툴바 토글로 닫으면 구성 작업 패널(라벨, 페이지 범위)과 띠 토글이 돌아온다.
+  // 뷰어 툴바 토글로 닫으면 구성 작업 패널(라벨, 페이지 범위)과 띠 토글이 돌아온다. 라벨은 라벨 목록이
+  // 있으면 select, 없으면(Classify 없는 Job) 자유 입력이다.
   const panelRestored = () =>
     eventually(
       async () =>
         (await grid.count()) === 0 &&
         (await page
-          .locator(byTestId("job-review-structure-label-select"))
+          .locator(
+            `${byTestId("job-review-structure-label-select")}, ${byTestId("job-review-structure-label-input")}`,
+          )
           .count()) === 1 &&
         (await page
           .locator(byTestId("job-review-viewer-button-filmstrip"))
@@ -6128,7 +6199,12 @@ const stepTabIds = page =>
  * 끝나면 `review-steps` 저장소를 원래 값으로 돌린다.
  */
 async function stepsFallback(ctx) {
-  const { page, report } = ctx;
+  const { page, report, skip, config } = ctx;
+  if (stepIdOf(config.index, "document-classify") === null) {
+    // Classify 없는 Job 의 분류 없는 보기 탭은 단계 설정과 무관하게 늘 보여 안내가 뜨지 않는다.
+    skip("steps-fallback", "Classify Step 이 없어 늘 보이는 보기 탭이 있음");
+    return;
+  }
   const fallback = page.getByTestId("job-review-steps-fallback");
   await openJob(ctx);
   const original = await readLocalStorage(page, "review-steps");
@@ -6710,6 +6786,10 @@ async function uiKitDemo({ page, config, report, skip }) {
     "validate-rules",
     "page-range",
     "move-pages-section",
+    "structure-shared-section",
+    "filmstrip-shared",
+    "page-grid-shared",
+    "page-grid-exclusive",
     "parse-table",
     "instruct-with-citations",
     "instruct-structured",
@@ -6862,6 +6942,92 @@ async function uiKitDemo({ page, config, report, skip }) {
   );
   await root("move-pages-dialog-button-cancel").click();
   await moveDialog.waitFor({ state: "hidden" });
+  // allowCopy 로 연 대화 상자만 옮기기 / 함께 두기를 고르고(defaultMode copy), 요청에 mode 가 실린다. 위
+  // 두 요청(allowCopy 없음)에는 mode 가 없다.
+  await root("move-pages-fail").uncheck();
+  await root("move-pages-open-copy").click();
+  await moveDialog.waitFor();
+  const copyDefault = await root(
+    "move-pages-dialog-radio-mode-copy",
+  ).isChecked();
+  await root("move-pages-dialog-button-move").click();
+  await moveDialog.waitFor({ state: "hidden" });
+  const copyRequest = await requestText();
+  report(
+    "move-pages-copy-mode",
+    copyDefault &&
+      copyRequest.includes('"mode":"copy"') &&
+      !rangeRequest.includes('"mode"') &&
+      !selectionRequest.includes('"mode"'),
+    copyRequest,
+  );
+
+  // 페이지 공유 예: 공유 페이지는 세 보기 모두 표식. 넣기 콜백 + labels.copy 보기만 메뉴에 넣기 항목이 있고
+  // exclusivePages 보기와 넣기 콜백이 없는 기존 보기는 없다. 메뉴로 넣으면 원본에 남고 표식이 는다.
+  const sharedIn = id => root(id).locator('[data-shared="true"]').count();
+  report(
+    "shared-marks",
+    (await sharedIn("filmstrip-shared")) === 2 &&
+      (await sharedIn("page-grid-shared")) === 2 &&
+      (await sharedIn("page-grid-exclusive")) === 2 &&
+      (await sharedIn("filmstrip-edit")) === 0,
+    `${await sharedIn("filmstrip-shared")}/${await sharedIn("page-grid-shared")}/${await sharedIn("page-grid-exclusive")}/${await sharedIn("filmstrip-edit")}`,
+  );
+  const menuItemsOf = async (id, open) => {
+    await root(id).locator(`[data-testid$="-${open}"]`).first().click();
+    const items = page.locator(
+      `[role="menuitem"][data-testid^="ui-kit-demo-${id}-"]`,
+    );
+    await eventually(async () => (await items.count()) > 0, 2000);
+    const ids = await items.evaluateAll(elements =>
+      elements.map(element => element.dataset.testid),
+    );
+    await page.keyboard.press("Escape");
+    await eventually(async () => (await items.count()) === 0, 2000);
+    return ids;
+  };
+  const hasCopy = ids => ids.some(id => /-menu-copy$/.test(id));
+  const sharedMenu = await menuItemsOf(
+    "filmstrip-shared",
+    "thumbnail-menu-open",
+  );
+  const exclusiveMenu = await menuItemsOf(
+    "page-grid-exclusive",
+    "cell-menu-open",
+  );
+  const gridMenu = await menuItemsOf("page-grid-shared", "cell-menu-open");
+  const legacyMenu = await menuItemsOf("page-grid-edit", "cell-menu-open");
+  report(
+    "copy-menu-only-with-callback",
+    hasCopy(sharedMenu) &&
+      hasCopy(gridMenu) &&
+      !hasCopy(exclusiveMenu) &&
+      !hasCopy(legacyMenu),
+    `shared ${hasCopy(sharedMenu)} · grid ${hasCopy(gridMenu)} · exclusive ${hasCopy(exclusiveMenu)} · 기존 ${hasCopy(legacyMenu)}`,
+  );
+  // 마지막 문서(Memo, 4 쪽)를 메뉴로 첫 문서(Invoice)에도 넣는다.
+  const sharedStrip = root("filmstrip-shared");
+  const memoKey = "invoices.pdf#4";
+  await sharedStrip
+    .locator(`[data-filmstrip-page="${memoKey}"]`)
+    .getByTestId("ui-kit-demo-filmstrip-shared-thumbnail-menu-open")
+    .click();
+  await page.getByTestId("ui-kit-demo-filmstrip-shared-page-menu-copy").click();
+  const copyTargets = page.getByTestId(
+    "ui-kit-demo-filmstrip-shared-page-menu-copy-select",
+  );
+  await eventually(async () => (await copyTargets.count()) > 0, 2000);
+  await copyTargets.first().dispatchEvent("click");
+  report(
+    "shared-menu-copy",
+    await eventually(
+      async () =>
+        (await sharedStrip
+          .locator(`[data-filmstrip-page="${memoKey}"][data-shared="true"]`)
+          .count()) === 2,
+    ),
+    `${await sharedStrip.locator(`[data-filmstrip-page="${memoKey}"]`).count()} 칸`,
+  );
 
   // Parse 표: 허용 목록으로 다시 만든 표만 남고 금지 태그·속성은 없다. 표를 누르면 onActivate.
   const parseSection = root("parse-table-section");
@@ -7023,6 +7189,621 @@ async function uiKitDemo({ page, config, report, skip }) {
   );
 }
 
+// ── shared-pages · exclusive-pages ────────────────────────────────────────
+
+/** `src/messages/<locale>.json` 에서 `path`(점으로 이은 키)의 문구. */
+function messageAt(locale, path) {
+  const messages = JSON.parse(
+    readFileSync(
+      new URL(`../../src/messages/${locale}.json`, import.meta.url),
+      "utf8",
+    ),
+  );
+  return path.split(".").reduce((node, key) => node?.[key], messages);
+}
+
+/** 병합 페이지 번호 → 화면의 페이지 key(`<file_ref>:<파일 로컬 쪽>`). */
+function pageKeyOf(index, merged) {
+  let offset = 0;
+  for (const [at, file] of (index.files ?? []).entries()) {
+    if (merged <= offset + file.num_pages) {
+      return `${index.ids.job}#${at}:${merged - offset}`;
+    }
+    offset += file.num_pages;
+  }
+  return `${index.ids.job}#0:${merged}`;
+}
+
+/**
+ * 공유·복사 시나리오가 쓰는 문서 셋: 같은 그룹에서 이어진 앞 문서 `prev`·`a`·`b`. `overlap` 이면 `a` 의 끝
+ * 쪽을 `b` 가 첫 쪽으로 함께 가진 쌍을, 아니면 그냥 이어진 쌍을 고른다. 필름스트립 띠는 가로로 보이는
+ * 썸네일만 그리므로 `a` 는 3–4 쪽(띠에 다 그려진다), `b` 는 2 쪽 이상, `prev` 는 `a` 와 겹치지 않는다.
+ */
+function documentTrio(index, overlap) {
+  const documents = index.documents;
+  const at = documents.findIndex((doc, i) => {
+    const prev = documents[i - 1];
+    const next = documents[i + 1];
+    return (
+      prev &&
+      next &&
+      prev.group === doc.group &&
+      next.group === doc.group &&
+      doc.pages >= 3 &&
+      doc.pages <= 4 &&
+      next.pages >= 2 &&
+      (overlap ? doc.last === next.first : doc.last < next.first) &&
+      prev.last < doc.first
+    );
+  });
+  if (at < 0) return null;
+  return {
+    at,
+    prev: documents[at - 1],
+    a: documents[at],
+    b: documents[at + 1],
+  };
+}
+
+const needsOverlap = index =>
+  index.options?.overlap
+    ? (needsLargeJob(index) ??
+      (documentTrio(index, true)
+        ? null
+        : "3–4 쪽 문서와 겹친 2 쪽 이상 문서 쌍이 없음"))
+    : "pnpm mock:gen -- --overlap 데이터가 필요함";
+
+const needsNoClassify = index =>
+  index.options?.classify === false
+    ? (needsLargeJob(index) ??
+      (documentTrio(index, false)
+        ? null
+        : "3–4 쪽 문서 앞뒤로 문서가 이어진 셋이 없음"))
+    : "pnpm mock:gen -- --no-classify 데이터가 필요함";
+
+/** 공유·복사 시나리오 공용 화면 조작. */
+function structureHelpers(ctx) {
+  const { page, config } = ctx;
+  const filmstripRoot = byTestId("job-review-filmstrip");
+  const thumbnail = (documentId, key) =>
+    page.locator(`${stripSelector(documentId)} [data-filmstrip-page="${key}"]`);
+  const changeCount = async () => {
+    const badge = page.getByTestId("job-review-change-count");
+    if ((await badge.count()) === 0) return 0;
+    return Number.parseInt((await badge.textContent()) ?? "0", 10) || 0;
+  };
+  const sharedMarks = key =>
+    page
+      .locator(
+        `${filmstripRoot} [data-filmstrip-page="${key}"][data-shared="true"]`,
+      )
+      .count();
+  const open = async documentId => {
+    await openJob(ctx, { doc: documentId, page: "1" }, "document-classify");
+    await page.waitForSelector(filmstripRoot);
+    await eventually(
+      async () => (await page.locator(stripSelector(documentId)).count()) === 1,
+    );
+  };
+  /** `documentId` 띠의 `key` 썸네일 ⋯ 메뉴를 연다. */
+  const openPageMenu = async (documentId, key) => {
+    await thumbnail(documentId, key)
+      .getByTestId("job-review-filmstrip-thumbnail-menu-open")
+      .click();
+    await page
+      .locator(
+        '[role="menuitem"][data-testid^="job-review-filmstrip-page-menu-"]',
+      )
+      .first()
+      .waitFor();
+  };
+  const closeMenus = async () => {
+    for (let i = 0; i < 3; i++) {
+      if (
+        (await page
+          .locator('[data-testid^="job-review-filmstrip-page-menu-"]')
+          .count()) === 0
+      ) {
+        return;
+      }
+      await page.keyboard.press("Escape");
+      await sleep(100);
+    }
+  };
+  /** 열린 썸네일 메뉴의 하위 메뉴(`move`·`copy`)를 열어 항목 locator 를 돌려준다. */
+  const subMenu = async id => {
+    await page.getByTestId(`job-review-filmstrip-page-menu-${id}`).click();
+    const items = page.getByTestId(
+      `job-review-filmstrip-page-menu-${id}-select`,
+    );
+    await eventually(async () => (await items.count()) > 0, 2000);
+    return items;
+  };
+  /** 하위 메뉴 대상 순번: 같은 그룹 문서(배치 순)에서 출발 문서를 뺀 목록 안의 `target` 자리. */
+  const targetAt = (from, target) => {
+    const sameGroup = config.index.documents.filter(
+      doc => doc.group === from.group && doc.document_id !== from.document_id,
+    );
+    return sameGroup.findIndex(doc => doc.document_id === target.document_id);
+  };
+  /** `target` 띠 아래 상태 줄(끄는 동안의 옮기기·함께 두기, 거절 사유). */
+  const stripStatus = async documentId =>
+    (
+      await page
+        .locator(`${stripSelector(documentId)} [role="status"]`)
+        .allTextContents()
+    )
+      .join(" ")
+      .trim();
+  const rangeInput = () =>
+    page.getByTestId("job-review-structure-ranges-input-range").first();
+  return {
+    thumbnail,
+    changeCount,
+    sharedMarks,
+    open,
+    openPageMenu,
+    closeMenus,
+    subMenu,
+    targetAt,
+    stripStatus,
+    rangeInput,
+  };
+}
+
+/**
+ * Classify 로 나눈 문서끼리 페이지를 함께 갖는 Job(`--overlap`): 겹친 채 열려도 오류 없음·공유 표식, 메뉴로
+ * 다른 문서에도 넣기와 이미 가진 문서 비활성, Alt 끌기 = 함께 두기·보조 키 없는 끌기 = 옮기기, 공유
+ * 페이지 제외는 그 문서에서만, 범위 입력의 옮기기 / 함께 두기, 선택 바 넣기, 완전히 같은 두 문서 오류,
+ * 넣기 저장 뒤 새로 고침. 끝에(실패해도) mock 서버 `POST /__mock/reset`.
+ */
+async function sharedPages(ctx) {
+  const { page, config, report } = ctx;
+  const { prev, a, b } = documentTrio(config.index, true);
+  const h = structureHelpers(ctx);
+  const sharedKey = pageKeyOf(config.index, b.first);
+  const firstOfA = pageKeyOf(config.index, a.first);
+  const secondOfA = pageKeyOf(config.index, a.first + 1);
+  const dropCopy = messageAt(config.locale, "review.filmstrip.dropCopy");
+  const dropMove = messageAt(config.locale, "review.filmstrip.dropMove");
+
+  try {
+    // 열기: 검증 통과 줄, 막는 문제 없음, 겹친 페이지는 두 띠 모두 중립 공유 표식.
+    await h.open(a.document_id);
+    const ok = await eventually(
+      async () =>
+        (await page.getByTestId("job-review-structure-issues-ok").count()) ===
+        1,
+    );
+    const errors = await page
+      .locator(
+        `${byTestId("job-review-structure-issues")} [data-severity="error"]`,
+      )
+      .count();
+    report(
+      "open-no-errors",
+      ok && errors === 0,
+      `통과 줄 ${ok}, 오류 ${errors}`,
+    );
+    const marks = await eventually(async () =>
+      (await h.sharedMarks(sharedKey)) === 2 ? 2 : 0,
+    );
+    report(
+      "shared-mark-both-strips",
+      marks === 2 &&
+        (await h
+          .thumbnail(a.document_id, sharedKey)
+          .getByTestId("job-review-filmstrip-thumbnail-shared")
+          .count()) === 1,
+      `${sharedKey} 표식 ${await h.sharedMarks(sharedKey)}`,
+    );
+
+    // 공유 페이지의 메뉴: 그 페이지를 이미 가진 b 는 옮기기·넣기 둘 다 비활성.
+    const bAt = h.targetAt(a, b);
+    await h.openPageMenu(a.document_id, sharedKey);
+    const copyTargets = await h.subMenu("copy");
+    const copyDisabled =
+      (await copyTargets.nth(bAt).getAttribute("data-disabled")) !== null;
+    await h.closeMenus();
+    await h.openPageMenu(a.document_id, sharedKey);
+    const moveTargets = await h.subMenu("move");
+    const moveDisabled =
+      (await moveTargets.nth(bAt).getAttribute("data-disabled")) !== null;
+    await h.closeMenus();
+    report(
+      "menu-holder-disabled",
+      copyDisabled && moveDisabled,
+      `넣기 ${copyDisabled}, 옮기기 ${moveDisabled}`,
+    );
+
+    // 메뉴 "다른 문서에도 넣기 ▸ b": a 에 남고 b 에도 들어가 두 곳에 공유 표식, 변경 +1, 트레이에 공유 줄.
+    await h.openPageMenu(a.document_id, firstOfA);
+    const targets = await h.subMenu("copy");
+    await targets.nth(bAt).dispatchEvent("click");
+    await h.closeMenus();
+    const copied = await eventually(
+      async () =>
+        (await h.changeCount()) === 1 &&
+        (await h.thumbnail(a.document_id, firstOfA).count()) === 1 &&
+        (await h.sharedMarks(firstOfA)) >= 1,
+    );
+    report(
+      "menu-copy-keeps-source",
+      copied,
+      `변경 ${await h.changeCount()}, a 에 ${await h.thumbnail(a.document_id, firstOfA).count()}, 표식 ${await h.sharedMarks(firstOfA)}`,
+    );
+    await page.getByTestId("job-review-tray-button-open").click();
+    const tray = page.getByTestId("job-review-tray");
+    await tray.waitFor();
+    const sharedLine = await eventually(
+      async () =>
+        (await tray.getByTestId("job-review-tray-body-item-shared").count()) >=
+        1,
+    );
+    report("tray-shared-line", sharedLine);
+    await page.keyboard.press("Escape");
+    await tray.waitFor({ state: "hidden" }).catch(() => {});
+
+    // Alt 끌기 = 함께 두기(상태 줄 문구, a 장 수 그대로), 보조 키 없는 끌기 = 옮기기(a 에서 빠짐).
+    await h.open(a.document_id);
+    const aCount = await stripThumbnails(page, a.document_id);
+    let altStatus = "";
+    await syntheticDrag(
+      page,
+      page.locator(
+        `${stripSelector(a.document_id)} [data-filmstrip-page="${firstOfA}"][draggable="true"]`,
+      ),
+      page.locator(stripSelector(prev.document_id)),
+      async () => {
+        altStatus = await h.stripStatus(prev.document_id);
+      },
+      { altKey: true },
+    );
+    const altCopied = await eventually(
+      async () =>
+        (await h.changeCount()) === 1 &&
+        (await stripThumbnails(page, a.document_id)) === aCount &&
+        (await h.sharedMarks(firstOfA)) >= 1,
+    );
+    report(
+      "alt-drag-copies",
+      altCopied && altStatus === dropCopy,
+      `상태 줄 "${altStatus}", a ${aCount} → ${await stripThumbnails(page, a.document_id)}, 변경 ${await h.changeCount()}`,
+    );
+    let plainStatus = "";
+    await syntheticDrag(
+      page,
+      page.locator(
+        `${stripSelector(a.document_id)} [data-filmstrip-page="${secondOfA}"][draggable="true"]`,
+      ),
+      page.locator(stripSelector(prev.document_id)),
+      async () => {
+        plainStatus = await h.stripStatus(prev.document_id);
+      },
+    );
+    const moved = await eventually(
+      async () =>
+        (await h.changeCount()) === 2 &&
+        (await stripThumbnails(page, a.document_id)) === aCount - 1 &&
+        (await h.thumbnail(a.document_id, secondOfA).count()) === 0,
+    );
+    report(
+      "plain-drag-moves",
+      moved && plainStatus === dropMove,
+      `상태 줄 "${plainStatus}", a ${await stripThumbnails(page, a.document_id)}, 변경 ${await h.changeCount()}`,
+    );
+
+    // 공유 페이지를 a 에서 제외: a 에서만 빠지고 제외 자리로 가지 않으며 b 의 공유 표식이 사라진다.
+    await h.open(a.document_id);
+    await h.openPageMenu(a.document_id, sharedKey);
+    await page.getByTestId("job-review-filmstrip-page-menu-exclude").click();
+    const excludedOnlyHere = await eventually(
+      async () =>
+        (await h.thumbnail(a.document_id, sharedKey).count()) === 0 &&
+        (await h.thumbnail(b.document_id, sharedKey).count()) === 1 &&
+        (await h.sharedMarks(sharedKey)) === 0,
+    );
+    const inExcluded = await page
+      .locator(
+        `${byTestId("job-review-filmstrip-excluded")} [data-filmstrip-page="${sharedKey}"]`,
+      )
+      .count();
+    report(
+      "exclude-shared-only-here",
+      excludedOnlyHere && inExcluded === 0,
+      `a ${await h.thumbnail(a.document_id, sharedKey).count()}, b ${await h.thumbnail(b.document_id, sharedKey).count()}, 표식 ${await h.sharedMarks(sharedKey)}, 제외 자리 ${inExcluded}`,
+    );
+
+    // 범위 입력: 다른 문서 페이지를 가져오지 않으면 바로 적용(선택 없음), 가져오면 옮기기 / 함께 두기를
+    // 묻고(기본 옮기기) 함께 두기로 적용하면 b 에도 남는다.
+    await h.open(a.document_id);
+    const choice = page.getByTestId("job-review-structure-ranges-overlap");
+    await h.rangeInput().fill(`${a.first + 1}-${a.last}`);
+    await h.rangeInput().press("Enter");
+    const direct = await eventually(async () => (await h.changeCount()) === 1);
+    report(
+      "range-no-overlap-applies",
+      direct && (await choice.count()) === 0,
+      `변경 ${await h.changeCount()}, 선택 ${await choice.count()}`,
+    );
+    await h.open(a.document_id);
+    const nextOfB = pageKeyOf(config.index, b.first + 1);
+    await h.rangeInput().fill(`${a.first}-${b.first + 1}`);
+    await h.rangeInput().press("Enter");
+    const asked = await eventually(async () => (await choice.count()) === 1);
+    const moveDefault = asked
+      ? await page
+          .getByTestId("job-review-structure-ranges-overlap-radio-move")
+          .isChecked()
+      : false;
+    const pendingChanges = await h.changeCount();
+    if (asked) {
+      await page
+        .getByTestId("job-review-structure-ranges-overlap-radio-share")
+        .check();
+      await page
+        .getByTestId("job-review-structure-ranges-overlap-button-apply")
+        .click();
+    }
+    const sharedRange = await eventually(
+      async () =>
+        (await h.changeCount()) === 1 &&
+        (await choice.count()) === 0 &&
+        (await h.thumbnail(a.document_id, nextOfB).count()) === 1 &&
+        (await h.sharedMarks(nextOfB)) >= 1,
+    );
+    report(
+      "range-share",
+      asked && moveDefault && pendingChanges === 0 && sharedRange,
+      `선택 ${asked}, 기본 옮기기 ${moveDefault}, 적용 전 변경 ${pendingChanges}, 표식 ${await h.sharedMarks(nextOfB)}`,
+    );
+
+    // 완전히 같은 두 문서: a 를 b 와 같은 범위로 함께 두면 구조 패널에 오류 줄.
+    await h.open(a.document_id);
+    await h.rangeInput().fill(`${b.first}-${b.last}`);
+    await h.rangeInput().press("Enter");
+    if (await eventually(async () => (await choice.count()) === 1)) {
+      await page
+        .getByTestId("job-review-structure-ranges-overlap-radio-share")
+        .check();
+      await page
+        .getByTestId("job-review-structure-ranges-overlap-button-apply")
+        .click();
+    }
+    report(
+      "identical-documents-error",
+      await eventually(
+        async () =>
+          (await page.getByTestId("job-review-structure-identical").count()) ===
+            1 &&
+          (await page
+            .locator(
+              `${byTestId("job-review-structure-issues")} [data-severity="error"]`,
+            )
+            .count()) > 0,
+      ),
+    );
+
+    // 정리 화면: Alt 안내 줄, 공유 셀은 여러 장 선택에 들지 않고, 선택 바 "다른 문서에도 넣기…" 는 대화
+    // 상자를 함께 두기로 연다 → 확정하면 고른 셀이 a 에 남는다.
+    await h.open(a.document_id);
+    await page.getByTestId("job-review-viewer-button-organizer").click();
+    await page.getByTestId("job-review-organizer").waitFor();
+    report(
+      "organizer-copy-hint",
+      (await page.getByTestId("job-review-organizer-copy-hint").count()) === 1,
+    );
+    const gridRoot = byTestId("job-review-organizer");
+    const cellOf = key =>
+      page.locator(
+        `${gridRoot} [role="presentation"][data-document-id="${a.document_id}"] [data-page-grid-page="${key}"]`,
+      );
+    await eventually(async () => (await cellOf(firstOfA).count()) === 1, 5000);
+    const sharedCell = cellOf(sharedKey);
+    const bar = page.getByTestId("job-review-organizer-selection");
+    await sharedCell
+      .getByTestId("job-review-organizer-cell-select")
+      .click({ modifiers: ["ControlOrMeta"] });
+    await sleep(200);
+    report(
+      "shared-cell-not-selectable",
+      (await bar.count()) === 0 &&
+        (await sharedCell.getAttribute("data-shared")) === "true",
+      `바 ${await bar.count()}`,
+    );
+    for (const key of [firstOfA, secondOfA]) {
+      await cellOf(key)
+        .getByTestId("job-review-organizer-cell-select")
+        .click({ modifiers: ["ControlOrMeta"] });
+    }
+    await eventually(async () => (await bar.count()) === 1);
+    await page
+      .getByTestId("job-review-organizer-selection-button-copy")
+      .click();
+    const dialog = page.getByTestId("job-review-move-pages-dialog");
+    await dialog.waitFor();
+    const copyChecked = await page
+      .getByTestId("job-review-move-pages-dialog-radio-mode-copy")
+      .isChecked();
+    await page.getByTestId("job-review-move-pages-dialog-button-move").click();
+    await dialog.waitFor({ state: "hidden" });
+    // 넣은 뒤 격자는 대상 문서로 옮겨 가므로, 고른 첫 셀이 어디서든 공유 표식을 가졌는지(= a 에 남고
+    // 대상에도 들어감) 본다.
+    const kept = await eventually(
+      async () =>
+        (await h.changeCount()) >= 1 &&
+        (await page
+          .locator(
+            `${gridRoot} [data-page-grid-page="${firstOfA}"][data-shared="true"]`,
+          )
+          .count()) >= 1,
+    );
+    report(
+      "selection-bar-copy",
+      copyChecked && kept,
+      `함께 두기 기본 ${copyChecked}, 변경 ${await h.changeCount()}`,
+    );
+    // 정리 화면을 연 상태는 저장되므로 닫아 둔다(다음 열기가 필름스트립을 기다린다).
+    await page.getByTestId("job-review-viewer-button-organizer").click();
+    await page.getByTestId("job-review-organizer").waitFor({ state: "hidden" });
+
+    // 넣기 → 저장 → 새로 고침 뒤에도 두 문서가 함께 가진다.
+    await h.open(a.document_id);
+    await h.openPageMenu(a.document_id, firstOfA);
+    await (await h.subMenu("copy")).nth(bAt).dispatchEvent("click");
+    await h.closeMenus();
+    await eventually(async () => (await h.changeCount()) === 1);
+    await page.getByTestId("job-review-button-save").click();
+    const savedStatus = page.locator(
+      `${byTestId("job-review-save-status")} span[title]`,
+    );
+    const saved = await eventually(
+      async () =>
+        (await savedStatus.count()) === 1 && (await h.changeCount()) === 0,
+      10_000,
+    );
+    await page.reload();
+    await h.open(a.document_id);
+    const persisted = await eventually(
+      async () =>
+        (await h.thumbnail(a.document_id, firstOfA).count()) === 1 &&
+        (await h.sharedMarks(firstOfA)) >= 1,
+      5000,
+    );
+    report(
+      "save-copy-persists",
+      saved && persisted,
+      `저장됨 ${saved}, 새로 고침 뒤 표식 ${await h.sharedMarks(firstOfA)}`,
+    );
+  } finally {
+    await mockPost(config, "/__mock/reset");
+  }
+}
+
+/**
+ * Classify 없이 문서를 묶은 Job(`--no-classify`): 공유 표식·복사 메뉴·Alt 안내·선택 바 넣기·대화 상자
+ * 선택·범위 입력 선택이 모두 없고, Alt 를 누른 채 끌어도 옮기며, 겹치는 범위는 바로 옮겨진다.
+ */
+async function exclusivePages(ctx) {
+  const { page, config, report } = ctx;
+  const { prev, a, b } = documentTrio(config.index, false);
+  const h = structureHelpers(ctx);
+  const firstOfA = pageKeyOf(config.index, a.first);
+
+  await h.open(a.document_id);
+  report(
+    "no-shared-marks",
+    (await page.locator("[data-shared]").count()) === 0 &&
+      (await page.locator('[data-testid$="-thumbnail-shared"]').count()) === 0,
+  );
+  await h.openPageMenu(a.document_id, firstOfA);
+  const copyItems = await page
+    .locator('[data-testid^="job-review-filmstrip-page-menu-copy"]')
+    .count();
+  const moveItems = await page
+    .getByTestId("job-review-filmstrip-page-menu-move")
+    .count();
+  await h.closeMenus();
+  report(
+    "menu-no-copy",
+    copyItems === 0 && moveItems === 1,
+    `넣기 ${copyItems}, 옮기기 ${moveItems}`,
+  );
+
+  await page
+    .getByTestId("job-review-structure-toolbar-button-move-pages")
+    .click();
+  const dialog = page.getByTestId("job-review-move-pages-dialog");
+  await dialog.waitFor();
+  report(
+    "dialog-no-mode",
+    (await page
+      .locator('[data-testid^="job-review-move-pages-dialog-radio-mode-"]')
+      .count()) === 0,
+  );
+  await page.getByTestId("job-review-move-pages-dialog-button-cancel").click();
+  await dialog.waitFor({ state: "hidden" });
+
+  // Alt 를 누른 채 끌어도 옮긴다.
+  const aCount = await stripThumbnails(page, a.document_id);
+  await syntheticDrag(
+    page,
+    page.locator(
+      `${stripSelector(a.document_id)} [data-filmstrip-page="${firstOfA}"][draggable="true"]`,
+    ),
+    page.locator(stripSelector(prev.document_id)),
+    null,
+    { altKey: true },
+  );
+  report(
+    "alt-drag-moves",
+    await eventually(
+      async () =>
+        (await h.changeCount()) === 1 &&
+        (await stripThumbnails(page, a.document_id)) === aCount - 1 &&
+        (await h.thumbnail(a.document_id, firstOfA).count()) === 0,
+    ),
+    `a ${aCount} → ${await stripThumbnails(page, a.document_id)}, 변경 ${await h.changeCount()}`,
+  );
+
+  // 다른 문서 페이지를 가져오는 범위도 묻지 않고 바로 옮긴다.
+  await h.open(a.document_id);
+  const nextOfB = pageKeyOf(config.index, b.first);
+  await h.rangeInput().fill(`${a.first}-${b.first}`);
+  await h.rangeInput().press("Enter");
+  report(
+    "range-overlap-moves",
+    await eventually(
+      async () =>
+        (await h.changeCount()) === 1 &&
+        (await page
+          .getByTestId("job-review-structure-ranges-overlap")
+          .count()) === 0 &&
+        (await h.thumbnail(a.document_id, nextOfB).count()) === 1 &&
+        (await h.thumbnail(b.document_id, nextOfB).count()) === 0,
+    ),
+    `변경 ${await h.changeCount()}`,
+  );
+
+  // 정리 화면: 안내 줄·선택 바 넣기·셀 메뉴 넣기 없음.
+  await h.open(a.document_id);
+  await page.getByTestId("job-review-viewer-button-organizer").click();
+  await page.getByTestId("job-review-organizer").waitFor();
+  const cells = page.locator(
+    `${byTestId("job-review-organizer")} [role="presentation"][data-document-id="${a.document_id}"] ${byTestId("job-review-organizer-cell-select")}`,
+  );
+  await eventually(async () => (await cells.count()) >= 2, 5000);
+  await cells.nth(0).click({ modifiers: ["ControlOrMeta"] });
+  await cells.nth(1).click({ modifiers: ["ControlOrMeta"] });
+  const bar = page.getByTestId("job-review-organizer-selection");
+  await eventually(async () => (await bar.count()) === 1);
+  const barCopy = await page
+    .getByTestId("job-review-organizer-selection-button-copy")
+    .count();
+  await page.keyboard.press("Escape");
+  await page
+    .locator(
+      `${byTestId("job-review-organizer")} [role="presentation"][data-document-id="${a.document_id}"] ${byTestId("job-review-organizer-cell-menu-open")}`,
+    )
+    .first()
+    .click();
+  const cellMenu = page.locator(
+    '[role="menuitem"][data-testid^="job-review-organizer-cell-menu-"]',
+  );
+  await eventually(async () => (await cellMenu.count()) > 0, 2000);
+  const cellCopy = await page
+    .locator('[data-testid^="job-review-organizer-cell-menu-copy"]')
+    .count();
+  await page.keyboard.press("Escape");
+  report(
+    "organizer-no-copy",
+    (await page.getByTestId("job-review-organizer-copy-hint").count()) === 0 &&
+      barCopy === 0 &&
+      cellCopy === 0,
+    `안내 ${await page.getByTestId("job-review-organizer-copy-hint").count()}, 선택 바 ${barCopy}, 셀 메뉴 ${cellCopy}`,
+  );
+}
+
 export const SCENARIOS = [
   {
     name: "defaults",
@@ -7078,6 +7859,20 @@ export const SCENARIOS = [
       "페이지 정리 화면: 열기(띠·띠 토글 숨김, 창 높이 맞춤)·행 윈도잉·끝까지 스크롤·셀 클릭 → 뷰어·S/M·셀 메뉴 5·메뉴 제외/복귀·합성 DnD 2 종·위치 지정 범위·라벨 select·여러 장 선택(Shift 범위·일괄 제외·⌘ 토글 → 새 문서로·옮기기… 대화상자·Esc)·파일 그룹 2 이상이면 그룹 경계·그룹 섞인 선택·다른 그룹 drop 거부·닫기",
     skip: index => needsLargeJob(index) ?? needsLongDocument(index),
     run: organizer,
+  },
+  {
+    name: "shared-pages",
+    description:
+      "Classify 로 나눈 문서끼리 겹친 Job(--overlap): 오류 없이 열림·두 띠 공유 표식, 이미 가진 문서 메뉴 비활성, 메뉴 다른 문서에도 넣기·트레이 공유 줄, Alt 끌기 = 함께 두기·보조 키 없음 = 옮기기(상태 줄 문구), 공유 페이지 제외는 그 문서에서만, 범위 입력 바로 적용 / 옮기기·함께 두기 선택, 완전히 같은 두 문서 오류, 정리 화면 Alt 안내·공유 셀 선택 제외·선택 바 넣기, 넣기 저장 뒤 새로 고침 → mock reset(--mock)",
+    skip: needsOverlap,
+    run: sharedPages,
+  },
+  {
+    name: "exclusive-pages",
+    description:
+      "Classify 없이 문서를 묶은 Job(--no-classify): 공유 표식·메뉴 넣기·대화 상자 옮기기 / 함께 두기 없음, Alt 를 눌러도 옮기기, 겹치는 범위는 묻지 않고 옮김, 정리 화면 안내 줄·선택 바 넣기·셀 메뉴 넣기 없음",
+    skip: needsNoClassify,
+    run: exclusivePages,
   },
   {
     name: "values",
@@ -7174,7 +7969,7 @@ export const SCENARIOS = [
   {
     name: "ui-kit-demo",
     description:
-      "Core 데모 화면(REVIEW_UI_KIT_DEMO=1 일 때만, 꺼져 있으면 SKIP): item 섹션 렌더, 읽기 전용 view 에 편집 조작부 0·격자 메뉴 비활성, 편집 view 의 나누기가 읽기 전용 view 에 반영, 문서 위치 대화 상자 순서 변경·포커스 복귀, 판정 칸, 규칙 카드, 페이지 옮기기 요청·실패 문구, Parse 표 허용 목록·클릭, Instruct 칩 선택·Provider 밖 표식 제거, 저장·완료 줄 저장·충돌 문구, 문서 라벨 select 변경·입력 Enter 확정, 배열 표 오류·경고·＋·칸 Enter 다음 칸·되돌리기",
+      "Core 데모 화면(REVIEW_UI_KIT_DEMO=1 일 때만, 꺼져 있으면 SKIP): item 섹션 렌더, 읽기 전용 view 에 편집 조작부 0·격자 메뉴 비활성, 편집 view 의 나누기가 읽기 전용 view 에 반영, 문서 위치 대화 상자 순서 변경·포커스 복귀, 판정 칸, 규칙 카드, 페이지 옮기기 요청·실패 문구·allowCopy 의 함께 두기 mode, 페이지 공유 예(세 보기 공유 표식·넣기 콜백 보기만 메뉴 넣기 항목·exclusivePages 와 기존 보기는 없음·메뉴로 넣기), Parse 표 허용 목록·클릭, Instruct 칩 선택·Provider 밖 표식 제거, 저장·완료 줄 저장·충돌 문구, 문서 라벨 select 변경·입력 Enter 확정, 배열 표 오류·경고·＋·칸 Enter 다음 칸·되돌리기",
     run: uiKitDemo,
   },
 ];

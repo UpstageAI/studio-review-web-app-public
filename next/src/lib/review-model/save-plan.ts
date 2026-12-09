@@ -48,7 +48,12 @@ export function planSave(
   if (session.entries.length === 0) return { kind: "no_change" };
   const changedResultIds = changedValueResultIds(session.entries);
   if (
-    hasBlockingIssues(validateJob(session.current, job, { changedResultIds }))
+    hasBlockingIssues(
+      validateJob(session.current, job, {
+        changedResultIds,
+        baseJob: session.base.jobs.find(item => item.id === job.id),
+      }),
+    )
   ) {
     return { kind: "blocked", reason: "issues" };
   }

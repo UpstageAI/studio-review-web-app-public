@@ -8,6 +8,10 @@ import {
 import type { BboxFitAxis } from "../utils/bbox-utils";
 import { panWithinPageOffset } from "../utils/pan-within-page";
 import {
+  adjacentPageIndex,
+  normalizeNavigablePages,
+} from "../utils/page-navigation";
+import {
   EDGE_FLIP_RESET_MS,
   createEdgeScrollAccumulator,
   createGestureFlipLock,
@@ -20,7 +24,10 @@ import {
 } from "../utils/layout-settle";
 import { cn } from "@/lib/utils";
 import React, { useEffect, useState, useCallback, useRef } from "react";
-import { ImageViewToolbar } from "./tool-bar";
+import {
+  ImageViewToolbar,
+  type PageNavigationButtonRenderArgs,
+} from "./tool-bar";
 import { ContinuousImageViewer } from "./continuous-image-viewer";
 import type { HighlightValueWithId } from "../../shared/types/highlight";
 import {
@@ -29,6 +36,8 @@ import {
   MIN_ZOOM_RATIO,
 } from "../constants/image-viewer";
 import { FrownIcon } from "lucide-react";
+
+export type { PageNavigationButtonRenderArgs } from "./tool-bar";
 
 /**
  * 번역 함수 타입
@@ -49,6 +58,23 @@ export interface ImageViewerSectionProps {
   imgUrls: string[];
   currentPageIndex: number;
   onPageSelect: (index: number) => void;
+  /**
+   * 뷰어가 스스로 옮길 수 있는 쪽(0부터 세는 인덱스). 이전/다음 버튼, 휠, 쪽 번호
+   * 입력만 이 목록 안으로 제한한다 — `currentPageIndex` 는 앱이 정하므로 목록 밖일
+   * 수 있고, 그때 이전/다음은 가장 가까운 허용 쪽으로 간다.
+   * - `null`/미전달, 또는 유효한 쪽이 하나도 없으면: 제한 없음(기존 동작)
+   * - Paged 모드에만 적용한다. Continuous 모드에서는 무시한다.
+   */
+  navigablePageIndexes?: readonly number[] | null;
+  /**
+   * 툴바의 이전/다음 버튼을 host 가 감싸 그린다(예: 제한 때문에 비활성인 버튼에 안내
+   * 툴팁). `args.button` 을 반환값에 그대로 포함해야 하고, 반환 요소가 버튼 한 칸을
+   * 차지한다. 미전달이면 버튼을 그대로 그린다.
+   * - Paged 모드에만 적용한다. Continuous 모드에서는 호출하지 않는다.
+   */
+  renderPageNavigationButton?: (
+    args: PageNavigationButtonRenderArgs,
+  ) => React.ReactNode;
   selectedHighlight?: HighlightValueWithId | null;
   hoveredHighlight?: HighlightValueWithId | null;
   /**
@@ -145,6 +171,8 @@ const PagedImageViewerSection: React.FC<ImageViewerSectionProps> = ({
   imgUrls,
   currentPageIndex,
   onPageSelect,
+  navigablePageIndexes,
+  renderPageNavigationButton,
   selectedHighlight = null,
   hoveredHighlight = null,
   highlightColor = DEFAULT_HIGHLIGHT_COLOR,
@@ -232,6 +260,13 @@ const PagedImageViewerSection: React.FC<ImageViewerSectionProps> = ({
   const canvasSizeRef = useRef(canvasSize);
   const currentPageIndexRef = useRef(currentPageIndex);
   const selectedHighlightRef = useRef(selectedHighlight);
+  // 렌더마다 새 배열이라 휠 핸들러 deps 에 넣지 않고 ref 로 읽는다 — 넣으면
+  // non-passive 휠 리스너를 매 렌더 다시 단다.
+  const navigablePages = normalizeNavigablePages(
+    navigablePageIndexes,
+    imgUrls.length,
+  );
+  const navigablePagesRef = useRef(navigablePages);
 
   /**
    * 확대한 채 페이지를 넘기면 그 배율을 유지한다. 넘길 때마다 fit 으로 되돌리면
@@ -386,6 +421,7 @@ const PagedImageViewerSection: React.FC<ImageViewerSectionProps> = ({
     canvasSizeRef.current = canvasSize;
     currentPageIndexRef.current = currentPageIndex;
     selectedHighlightRef.current = selectedHighlight;
+    navigablePagesRef.current = navigablePages;
     citationFitAxisRef.current = citationFitAxisActive;
     citationFitDrivingRef.current = citationFitDriving;
     readyImageKeyRef.current = readyImageKey;
@@ -656,7 +692,16 @@ const PagedImageViewerSection: React.FC<ImageViewerSectionProps> = ({
       pannedThisGestureRef.current = false;
 
       const direction = queuedDirection || Math.sign(e.deltaY);
-      if (direction > 0) {
+      const navigable = navigablePagesRef.current;
+      if (navigable) {
+        // 허용 쪽 경계에서는 넘기지 않는다. 이벤트 소비는 문서 끝과 같다.
+        const target = adjacentPageIndex(
+          currentPageIndex,
+          navigable,
+          direction > 0 ? 1 : -1,
+        );
+        if (target !== null) onPageSelect(target);
+      } else if (direction > 0) {
         const nextPage = Math.min(currentPageIndex + 1, imgUrls.length - 1);
         if (nextPage !== currentPageIndex) {
           onPageSelect(nextPage);
@@ -838,6 +883,8 @@ const PagedImageViewerSection: React.FC<ImageViewerSectionProps> = ({
         numberOfPages={imgUrls.length}
         pageIndex={currentPageIndex}
         onPageSelect={onPageSelect}
+        navigablePageIndexes={navigablePages}
+        renderPageNavigationButton={renderPageNavigationButton}
         onRotate={handleRotateRight}
         onReset={handleReset}
         testId={testId ? `${testId}-toolbar` : undefined}

@@ -22,6 +22,6 @@
   "menuColor": "default",
   "menuAccent": "subtle",
   "registries": {
-    "@studio-ui-kit": "https://d4zdgt2vkt6gg.cloudfront.net/r/releases/50c13bedc3f65019aa89422f6c352f0550dd2321ec16f3c3263f5b023106a8ce/{style}/{name}.json"
+    "@studio-ui-kit": "https://d4zdgt2vkt6gg.cloudfront.net/r/releases/31dc2033ba33398ef41c1fd4c63ceb565f44829767c9f5de3d52624f787fdc91/{style}/{name}.json"
   }
 }

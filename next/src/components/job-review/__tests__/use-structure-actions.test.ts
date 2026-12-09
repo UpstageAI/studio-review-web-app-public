@@ -197,6 +197,21 @@ describe("addDocumentDraft", () => {
     });
   });
 
+  it("overlap share 를 draft 에 넣고, 없으면 키를 두지 않는다", () => {
+    const input = {
+      groupId: "g1",
+      label: null,
+      sourceFiles,
+      afterDocumentId: "d1",
+    };
+    expect(
+      addDocumentDraft(job(), "st_c", { ...input, overlap: "share" }, "new"),
+    ).toMatchObject({ kind: "add_document", overlap: "share" });
+    expect(addDocumentDraft(job(), "st_c", input, "new")).not.toHaveProperty(
+      "overlap",
+    );
+  });
+
   it("afterDocumentId 가 없거나 못 찾으면 그룹 끝", () => {
     const draft = addDocumentDraft(
       job(),
@@ -231,6 +246,34 @@ describe("movePagesDraft", () => {
     expect(
       movePagesDraft(job(), "st_c", toD3({ beforePage: 2 }), "unused"),
     ).toMatchObject({ to: { documentId: "d3", index: 1 } });
+  });
+
+  it("copy 면 같은 자리로 copy_pages 를 만든다(새 문서 대상 포함)", () => {
+    expect(
+      movePagesDraft(job(), "st_c", { ...toD3("end"), copy: true }, "unused"),
+    ).toEqual({
+      kind: "copy_pages",
+      jobId: "job_1",
+      stepId: "st_c",
+      fromDocumentId: "d1",
+      pages: [page1],
+      to: { documentId: "d3", index: 1 },
+    });
+    expect(
+      movePagesDraft(
+        job(),
+        "st_c",
+        {
+          ...input,
+          destination: { kind: "new-document", label: null },
+          copy: true,
+        },
+        "review-doc-n",
+      ),
+    ).toMatchObject({
+      kind: "copy_pages",
+      to: { newDocumentId: "review-doc-n", afterDocumentId: "d1" },
+    });
   });
 
   it("범위가 문서 밖이거나 위치가 대상 밖이면 null", () => {
@@ -577,6 +620,31 @@ describe("일괄 편집 — batchDrafts 를 세션에 적용", () => {
       "st_c",
     )?.content.documents.find(d => d.document_id === "review-doc-n");
     expect(created?.label).toBe("B");
+  });
+
+  it("넣기: 원본에 남긴 채 대상에 넣고 대상에서 넣은 첫 페이지를 고른다", () => {
+    const action = {
+      kind: "move",
+      targetDocumentId: "d3",
+      position: "start",
+      copy: true,
+    } as const;
+    // d3 에 든 선택 페이지(2)는 건너뛰고 d1 의 1 만 d3 에도 넣는다.
+    const drafts = batchDrafts(job(), "st_c", both(), action, {
+      newDocumentId: "unused",
+      batchId: "batch-1",
+    });
+    if (!Array.isArray(drafts)) throw new Error(drafts.reason);
+    expect(drafts.map(draft => draft.kind)).toEqual(["copy_pages"]);
+    expect(run(drafts)).toEqual([
+      ["d1", ["job_1#0:1"]],
+      ["d2", ["job_1#1:1"]],
+      ["d3", ["job_1#0:1", "job_1#0:2"]],
+    ]);
+    expect(selectionAfterBatch(action, drafts)).toEqual({
+      documentId: "d3",
+      pageIndex: 0,
+    });
   });
 
   it("제외: 원본마다 제외하고 고를 자리는 없다", () => {

@@ -10,6 +10,11 @@ export interface ChangeTrayItem {
   conflict?: boolean;
   /** 항목 문구 아래 작은 보조 줄(예: 어디서 불러온 변경인지). */
   readonly note?: string;
+  /**
+   * 이 변경으로 다른 문서와 함께 갖게 된 페이지(예: "2쪽 · 영수증 문서와 함께 가짐"). 오류가 아닌 중립
+   * 표식 색으로 문구 아래에 보인다.
+   */
+  readonly shared?: string;
 }
 
 /** 같은 문서의 변경 묶음. */
@@ -188,6 +193,14 @@ export function ChangeTray({
                           </span>
                         ) : null}
                         {item.text}
+                        {item.shared ? (
+                          <span
+                            className="mt-0.5 block w-fit max-w-full rounded-sm border border-border bg-muted px-1.5 text-xs break-words text-muted-foreground"
+                            data-testid={sub("item-shared")}
+                          >
+                            {item.shared}
+                          </span>
+                        ) : null}
                         {item.note ? (
                           <span className="block text-xs text-muted-foreground">
                             {item.note}

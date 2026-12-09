@@ -8,12 +8,16 @@ import {
   buildStructureView,
   fileMoveOptions,
   groupBlockOf,
+  jobAllowsSharedPages,
   pageRangeRows,
+  sharedPageCount,
+  sharedPagesByDocument,
   sourcesFromRows,
 } from "../structure-view";
 
 // 테스트 리터럴만 담으므로 JSON.stringify 로 만들어도 정밀도 손실이 없다.
-function doc() {
+// `layoutStepId: null` 이면 Classify 없는 문서 묶음(페이지 공유 불가)이 된다.
+function doc(layoutStepId: string | null = "st_c") {
   return readReviewDocument(
     JSON.stringify({
       format: "collection-results/11",
@@ -36,7 +40,7 @@ function doc() {
             groups: [
               {
                 group_id: "g1",
-                layout_step_id: "st_c",
+                layout_step_id: layoutStepId,
                 files: [
                   {
                     file_ref: "job_1#0",
@@ -48,7 +52,7 @@ function doc() {
               },
               {
                 group_id: "g2",
-                layout_step_id: "st_c",
+                layout_step_id: layoutStepId,
                 files: [
                   {
                     file_ref: "job_1#1",
@@ -62,7 +66,7 @@ function doc() {
           },
           output: [
             {
-              step_id: "st_c",
+              step_id: layoutStepId,
               base_version: 1,
               content: {
                 documents: [
@@ -144,9 +148,9 @@ describe("buildStructureView", () => {
   it("겹친 페이지·빠진 페이지·제외와 겹친 페이지를 표시한다", () => {
     const d1 = view.strips[0]!;
     const d3 = view.strips[2]!;
-    expect(d1.pages[1]!.issue).toBe("overlap");
-    expect(d1.pages[0]!.issue).toBeUndefined();
-    expect(d3.pages.map(page => page.issue)).toEqual(["overlap", "overlap"]);
+    // Classify 문서끼리 함께 가진 2 쪽은 오류가 아니고, 제외 페이지와 겹친 3 쪽만 표시한다.
+    expect(d1.pages.map(page => page.issue)).toEqual([undefined, undefined]);
+    expect(d3.pages.map(page => page.issue)).toEqual([undefined, "overlap"]);
     expect(view.excluded).toEqual([
       expect.objectContaining({
         key: "job_1#0:3",
@@ -162,6 +166,59 @@ describe("buildStructureView", () => {
       }),
     ]);
     expect(view.coverageUnknown).toBe(false);
+  });
+
+  it("Classify 없는 묶음에서는 문서끼리 겹친 페이지도 표시한다", () => {
+    const bundle = doc(null);
+    const bundleJob = bundle.jobs[0]!;
+    const strict = buildStructureView({
+      doc: bundle,
+      job: bundleJob,
+      files,
+      issues: validateJob(bundle, bundleJob),
+    });
+    const [d1, , d3] = strict.strips;
+    expect(d1!.pages.map(page => page.issue)).toEqual([undefined, "overlap"]);
+    expect(d3!.pages.map(page => page.issue)).toEqual(["overlap", "overlap"]);
+  });
+
+  it("Classify 문서끼리 함께 가진 페이지에 공유 표식을 단다(겹침 오류 페이지는 오류만)", () => {
+    const d1 = view.strips[0]!;
+    const d2 = view.strips[1]!;
+    const d3 = view.strips[2]!;
+    expect(d1.pages.map(page => page.shared)).toEqual([undefined, true]);
+    expect(d2.pages.map(page => page.shared)).toEqual([undefined]);
+    // 3 쪽은 제외 목록과 겹친 오류라 공유 표식 대신 오류만 둔다.
+    expect(d3.pages.map(page => page.shared)).toEqual([true, undefined]);
+  });
+
+  it("Classify 없는 묶음·제외 문서에는 공유 표식이 없다", () => {
+    const bundle = doc(null);
+    const bundleJob = bundle.jobs[0]!;
+    const strict = buildStructureView({
+      doc: bundle,
+      job: bundleJob,
+      files,
+      issues: validateJob(bundle, bundleJob),
+    });
+    expect(
+      strict.strips.flatMap(strip => strip.pages.map(page => page.shared)),
+    ).toEqual([undefined, undefined, undefined, undefined, undefined]);
+
+    const withExcluded = {
+      ...job,
+      file_groups: { ...job.file_groups!, excluded_documents: ["d3"] },
+    };
+    expect(sharedPagesByDocument(review, withExcluded).size).toBe(0);
+  });
+
+  it("jobAllowsSharedPages · sharedPageCount", () => {
+    expect(jobAllowsSharedPages(review, job)).toBe(true);
+    expect(jobAllowsSharedPages(undefined, job)).toBe(false);
+    expect(jobAllowsSharedPages(doc(null), doc(null).jobs[0])).toBe(false);
+    expect(jobAllowsSharedPages(review, null)).toBe(false);
+    expect(sharedPageCount(review, job)).toBe(1);
+    expect(sharedPageCount(doc(null), doc(null).jobs[0]!)).toBe(0);
   });
 
   it("totalPages 는 띠 + 제외 + 빠진 페이지 수", () => {

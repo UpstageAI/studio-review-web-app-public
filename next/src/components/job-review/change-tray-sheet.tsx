@@ -40,11 +40,14 @@ import {
   describeEntry,
   groupEntries,
   originNoteOf,
+  sharedFragments,
+  type ChangeFragment,
   type ChangeText,
 } from "./describe-change";
 import { useJobReview } from "./job-review-context";
 import { formatBytes, isSaveErrorCode } from "./save-errors";
 import { saveReadiness } from "./save-readiness";
+import { sharedPageCount } from "./structure-view";
 
 const SUMMARY_ROWS: readonly {
   id: string;
@@ -54,7 +57,7 @@ const SUMMARY_ROWS: readonly {
   { id: "missing", codes: ["page_missing"], okKey: "missingOk" },
   {
     id: "overlap",
-    codes: ["duplicate_review_page", "page_overlap"],
+    codes: ["duplicate_review_page", "identical_review_pages", "page_overlap"],
     okKey: "overlapOk",
   },
   {
@@ -72,6 +75,7 @@ const SUMMARY_ROWS: readonly {
 const KNOWN_ISSUES: readonly IssueCode[] = [
   "page_missing",
   "duplicate_review_page",
+  "identical_review_pages",
   "page_overlap",
   "page_out_of_range",
   "label_not_in_config",
@@ -202,17 +206,24 @@ function TrayBody() {
       fileName: (ref: string) => fileNames.get(ref) ?? ref,
     };
     // 조각 목록은 조각마다 문구를 만들어 locale 의 나열 형식으로 이어 값으로 넣는다.
+    const listOf = (fragments: readonly ChangeFragment[]) =>
+      format.list(
+        fragments.map(fragment =>
+          t(`fragments.${fragment.key}`, fragment.values),
+        ),
+        { type: "conjunction" },
+      );
     const textOf = (text: ChangeText) => {
       const values: Record<string, string | number> = { ...text.values };
       for (const [name, fragments] of Object.entries(text.lists ?? {})) {
-        values[name] = format.list(
-          fragments.map(fragment =>
-            t(`fragments.${fragment.key}`, fragment.values),
-          ),
-          { type: "conjunction" },
-        );
+        values[name] = listOf(fragments);
       }
       return t(`items.${text.key}`, values);
+    };
+    // 이 변경이 새로 만든 공유. 없으면 키를 두지 않는다.
+    const sharedOf = (unitEntries: readonly (typeof entries)[number][]) => {
+      const fragments = sharedFragments(unitEntries, placeholders);
+      return fragments.length > 0 ? { shared: listOf(fragments) } : {};
     };
     const revertIds = new Map<string, readonly string[]>();
     const groups: ChangeTrayGroup[] = groupEntries(entries).map(group => {
@@ -235,6 +246,7 @@ function TrayBody() {
               id: unit.entry.id,
               text: textOf(text),
               conflict: flagged.has(unit.entry.id),
+              ...sharedOf([unit.entry]),
               note: note
                 ? note.key === "origin.revision"
                   ? t(note.key, note.values)
@@ -252,12 +264,19 @@ function TrayBody() {
             id,
             text: textOf(text),
             conflict: unit.entries.some(entry => flagged.has(entry.id)),
+            ...sharedOf(unit.entries),
           };
         }),
       };
     });
     return { groups, revertIds };
   }, [entries, labelOf, flagged, fileNames, format, t, td]);
+
+  // Classify 로 나눈 문서끼리 함께 가진 페이지 수. 오류가 아니므로 "겹친 페이지 없음" 대신 따로 센다.
+  const sharedCount = useMemo(
+    () => (job && session ? sharedPageCount(session.current, job) : 0),
+    [job, session],
+  );
 
   const allIssues = useMemo<ValidationIssue[]>(() => {
     const extra =
@@ -296,7 +315,10 @@ function TrayBody() {
       if (failing.length === 0) {
         rows.push({
           id: row.id,
-          label: t(`summary.${row.okKey}`),
+          label:
+            row.id === "overlap" && sharedCount > 0
+              ? t("summary.overlapOkShared", { count: sharedCount })
+              : t(`summary.${row.okKey}`),
           ok: true,
           ...(sizeDetail ? { detail: sizeDetail } : {}),
         });
@@ -327,7 +349,7 @@ function TrayBody() {
       });
     }
     return rows;
-  }, [allIssues, upload, maxBytes, t, ti]);
+  }, [allIssues, upload, maxBytes, sharedCount, t, ti]);
 
   const status = useTrayStatus();
   const readiness = saveReadiness({

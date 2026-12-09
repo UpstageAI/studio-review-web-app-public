@@ -64,7 +64,20 @@ export type DropReason =
    */
   | "invalid_page_ranges"
   /** 옮기려는 파일과 다른 파일을 함께 쓰는 문서가 있어 파일을 통째로 옮길 수 없다. */
-  | "mixed_file_document";
+  | "mixed_file_document"
+  /**
+   * 옮기기·넣기·되돌리기 대상 문서가 그 페이지를 이미 가졌다(한 문서는 같은 페이지를 두 번
+   * 갖지 않는다). 같은 문서로 넣으려 한 경우도 포함한다.
+   */
+  | "page_already_in_target"
+  /** 문서끼리 페이지를 함께 가질 수 없는 그룹(Classify 로 나누지 않은 묶음)에서 공유를 만들려 했다. */
+  | "shared_pages_not_allowed";
+
+/**
+ * 페이지 범위 지정·새 문서가 다른 문서의 페이지와 겹칠 때: `"move"` 는 다른 문서에서 빼 오고,
+ * `"share"` 는 다른 문서에도 그대로 둔다(함께 가짐).
+ */
+export type PageOverlap = "move" | "share";
 
 export type EditResult<T = ReviewJob> =
   | { readonly ok: true; readonly job: T }
@@ -499,6 +512,8 @@ function incomingPageKeys(
 /**
  * `pages`(pageKey 집합)를 `keepDocumentId` 가 아닌 문서들과 `excluded_pages` 에서 뺀다.
  * 페이지 범위 지정·새 문서가 다른 곳의 페이지를 가져올 때 "옮기기"가 되게 한다.
+ * `overlap` 이 `"share"` 면 다른 문서는 그대로 두고 `excluded_pages` 에서만 뺀다(제외 목록에
+ * 남기면 제외 안 된 문서와 겹친다).
  * 비게 된 문서는 지우고 `excluded_documents` 에서도 뺀다(`removePages` 와 같은 규칙).
  * 걸리는 페이지가 없는 문서는 같은 객체로 두고, 범위를 펼칠 수 없는 문서·제외 목록은
  * 건드리지 않는다. 어디서 몇 쪽을 뺐는지 보고서를 함께 돌려준다.
@@ -508,6 +523,7 @@ function takePagesFromOthers(
   fileGroups: FileGroups,
   keepDocumentId: string,
   pages: ReadonlySet<string>,
+  overlap: PageOverlap = "move",
 ): {
   documents: ReviewDocumentEntry[];
   fileGroups: FileGroups;
@@ -526,7 +542,9 @@ function takePagesFromOthers(
   const removed: string[] = [];
   for (const document of documents) {
     const current =
-      document.document_id === keepDocumentId ? null : pagesOf(document);
+      document.document_id === keepDocumentId || overlap === "share"
+        ? null
+        : pagesOf(document);
     if (!current || !current.some(page => pages.has(pageKey(page)))) {
       nextDocuments.push(document);
       continue;
@@ -565,7 +583,8 @@ function takePagesFromOthers(
 
 /**
  * 적용하지 않고, 페이지 범위 지정(`documentId`)·새 문서(`documentId` 가 null)가
- * 다른 문서·제외 목록에서 가져올 페이지를 미리 센다. 적용과 같은 규칙을 쓴다.
+ * 다른 문서·제외 목록에서 가져올 페이지를 미리 센다. 적용과 같은 규칙을 쓴다(`overlap` 이
+ * `"share"` 면 다른 문서에서는 가져오지 않는다). 공유 허용 여부는 보지 않는다.
  * 멀티 layout·layout 없음·`file_groups` 없음·대상 문서 없음·범위를 펼칠 수 없음이면 null.
  */
 export function previewPageTake(
@@ -573,6 +592,7 @@ export function previewPageTake(
   stepId: string | null,
   documentId: string | null,
   sourceFiles: readonly SourceRange[],
+  overlap: PageOverlap = "move",
 ): PageTakeReport | null {
   if (isMultiLayout(job)) return null;
   const layout = findLayout(job, stepId);
@@ -596,6 +616,7 @@ export function previewPageTake(
     job.file_groups,
     documentId ?? "",
     incoming,
+    overlap,
   ).report;
 }
 
@@ -743,7 +764,8 @@ export function splitDocument(
 
 /**
  * E6 합치기: `from` 의 페이지를 `into` 끝에 이어 붙이고 `from` 을 지운다. 같은 그룹만.
- * `from` 이 제외 문서였으면 `excluded_documents` 에서도 뺀다(합친 페이지는 `into` 를 따른다).
+ * 두 문서가 함께 가진 페이지는 한 번만 둔다(`into` 의 자리). `from` 이 제외 문서였으면
+ * `excluded_documents` 에서도 뺀다(합친 페이지는 `into` 를 따른다).
  */
 export function mergeDocuments(
   job: ReviewJob,
@@ -763,7 +785,7 @@ export function mergeDocuments(
     const fromPages = pagesOf(from);
     if (!intoPages || !fromPages) return fail("page_not_in_document");
     const copy = [...documents];
-    copy[intoIndex] = withPages(into, [...intoPages, ...fromPages]);
+    copy[intoIndex] = withPages(into, dedupe([...intoPages, ...fromPages]));
     copy.splice(fromIndex, 1);
     return {
       ok: true,
@@ -786,11 +808,95 @@ export type MoveTarget =
       readonly label?: string | null;
     };
 
+/** 원본 문서에서 고른 페이지(원본 안 순서)와 남는 페이지. 원본 없음·빈 선택·원본에 없는 페이지면 실패. */
+function pickPages(
+  documents: Documents,
+  fromDocumentId: string,
+  pages: readonly PageRef[],
+):
+  | {
+      ok: true;
+      fromIndex: number;
+      from: ReviewDocumentEntry;
+      picked: PageRef[];
+      remaining: PageRef[];
+    }
+  | { ok: false; reason: DropReason } {
+  const fromIndex = indexOfDocument(documents, fromDocumentId);
+  if (fromIndex < 0) return fail("document_missing");
+  const from = documents[fromIndex] as ReviewDocumentEntry;
+  const fromPages = pagesOf(from);
+  if (!fromPages || pages.length === 0) return fail("page_not_in_document");
+  const keys = keySet(pages);
+  const present = keySet(fromPages);
+  for (const key of keys) {
+    if (!present.has(key)) return fail("page_not_in_document");
+  }
+  return {
+    ok: true,
+    fromIndex,
+    from,
+    picked: fromPages.filter(page => keys.has(pageKey(page))),
+    remaining: fromPages.filter(page => !keys.has(pageKey(page))),
+  };
+}
+
+/**
+ * `from` 이 아닌 대상(같은 그룹 문서의 `index`, 또는 `afterDocumentId` 뒤 새 문서)에 `pages` 를
+ * 넣는다. 대상 문서가 넣을 페이지 중 하나라도 이미 가졌으면 `page_already_in_target`. 새 문서는
+ * `to.label`(없으면 `from` 라벨)의 활성 문서다. `fromIndex` 는 넣은 뒤 목록에서 `from` 의 위치.
+ */
+function placePages(
+  documents: Documents,
+  from: ReviewDocumentEntry,
+  pages: readonly PageRef[],
+  to: MoveTarget,
+):
+  | { ok: true; documents: ReviewDocumentEntry[]; fromIndex: number }
+  | { ok: false; reason: DropReason } {
+  const fromIndex = indexOfDocument(documents, from.document_id);
+  if ("documentId" in to) {
+    if (!isIndex(to.index)) return fail("index_out_of_range");
+    const targetIndex = indexOfDocument(documents, to.documentId);
+    if (targetIndex < 0) return fail("target_missing");
+    const target = documents[targetIndex] as ReviewDocumentEntry;
+    if (target.group_id !== from.group_id) return fail("group_mismatch");
+    const targetPages = pagesOf(target);
+    if (!targetPages) return fail("page_not_in_document");
+    const held = keySet(targetPages);
+    if (pages.some(page => held.has(pageKey(page)))) {
+      return fail("page_already_in_target");
+    }
+    const updated = [...documents];
+    updated[targetIndex] = withPages(
+      target,
+      insertAt(targetPages, to.index, pages),
+    );
+    return { ok: true, documents: updated, fromIndex };
+  }
+  const afterIndex = indexOfDocument(documents, to.afterDocumentId);
+  if (afterIndex < 0) return fail("target_missing");
+  const idProblem = checkNewId(documents, to.newDocumentId);
+  if (idProblem) return fail(idProblem);
+  const created: ReviewDocumentEntry = {
+    document_id: to.newDocumentId,
+    group_id: from.group_id,
+    label: to.label === undefined ? from.label : to.label,
+    source_files: compressPages(pages),
+  };
+  return {
+    ok: true,
+    documents: insertAt(documents, afterIndex + 1, [created]),
+    fromIndex: fromIndex > afterIndex ? fromIndex + 1 : fromIndex,
+  };
+}
+
 /**
  * E6 페이지 옮기기: `pages` 를 `from` 에서 빼서 같은 그룹의 다른 문서 `index`
  * (0-based, 끝을 넘으면 끝) 에 넣거나, `afterDocumentId` 뒤에 새 문서(`to.label`,
  * 없으면 `from` 라벨)로 만든다. 옮기는 페이지는 `from` 안의 순서를 따른다. `from` 이 비면 지운다.
  * 새 문서는 `from` 이 제외 문서여도 활성 문서로 만든다(옮긴 페이지는 쓰려고 옮긴 것이다).
+ * 대상 문서가 옮길 페이지를 이미 가졌으면 `page_already_in_target`.
  */
 export function movePages(
   job: ReviewJob,
@@ -800,64 +906,52 @@ export function movePages(
   to: MoveTarget,
 ): EditResult {
   return editLayout(job, stepId, (documents, fileGroups) => {
-    const fromIndex = indexOfDocument(documents, fromDocumentId);
-    if (fromIndex < 0) return fail("document_missing");
-    const from = documents[fromIndex] as ReviewDocumentEntry;
-    const fromPages = pagesOf(from);
-    if (!fromPages || pages.length === 0) return fail("page_not_in_document");
-    const keys = keySet(pages);
-    const present = keySet(fromPages);
-    for (const key of keys) {
-      if (!present.has(key)) return fail("page_not_in_document");
-    }
-    const moved = fromPages.filter(page => keys.has(pageKey(page)));
-    const remaining = fromPages.filter(page => !keys.has(pageKey(page)));
-
-    if ("documentId" in to) {
+    const pick = pickPages(documents, fromDocumentId, pages);
+    if (!pick.ok) return pick;
+    const { from, picked, remaining } = pick;
+    if ("documentId" in to && to.documentId === fromDocumentId) {
       if (!isIndex(to.index)) return fail("index_out_of_range");
-      if (indexOfDocument(documents, to.documentId) < 0) {
-        return fail("target_missing");
-      }
-      const target = documents[
-        indexOfDocument(documents, to.documentId)
-      ] as ReviewDocumentEntry;
-      if (target.group_id !== from.group_id) return fail("group_mismatch");
-      if (target.document_id === from.document_id) {
-        const copy = [...documents];
-        copy[fromIndex] = withPages(from, insertAt(remaining, to.index, moved));
-        return { ok: true, documents: copy };
-      }
-      const targetPages = pagesOf(target);
-      if (!targetPages) return fail("page_not_in_document");
-      const updated = [...documents];
-      updated[indexOfDocument(documents, to.documentId)] = withPages(
-        target,
-        insertAt(targetPages, to.index, moved),
+      const copy = [...documents];
+      copy[pick.fromIndex] = withPages(
+        from,
+        insertAt(remaining, to.index, picked),
       );
-      return {
-        ok: true,
-        ...removePages(updated, fromIndex, remaining, fileGroups),
-      };
+      return { ok: true, documents: copy };
     }
-
-    if (indexOfDocument(documents, to.afterDocumentId) < 0) {
-      return fail("target_missing");
-    }
-    const idProblem = checkNewId(documents, to.newDocumentId);
-    if (idProblem) return fail(idProblem);
-    const created: ReviewDocumentEntry = {
-      document_id: to.newDocumentId,
-      group_id: from.group_id,
-      label: to.label === undefined ? from.label : to.label,
-      source_files: compressPages(moved),
-    };
-    const afterIndex = indexOfDocument(documents, to.afterDocumentId);
-    const inserted = insertAt(documents, afterIndex + 1, [created]);
-    const shiftedFrom = fromIndex > afterIndex ? fromIndex + 1 : fromIndex;
+    const placed = placePages(documents, from, picked, to);
+    if (!placed.ok) return placed;
     return {
       ok: true,
-      ...removePages(inserted, shiftedFrom, remaining, fileGroups),
+      ...removePages(placed.documents, placed.fromIndex, remaining, fileGroups),
     };
+  });
+}
+
+/**
+ * 페이지를 다른 문서에도 넣기: `pages` 를 `from` 에 그대로 두고 같은 그룹의 다른 문서 `index`
+ * (0-based, 끝을 넘으면 끝)에 넣거나, `afterDocumentId` 뒤에 새 문서(`to.label`, 없으면 `from`
+ * 라벨)로 만든다. 넣는 페이지는 `from` 안의 순서를 따른다. `allowShared` 는 그 그룹의 문서끼리
+ * 페이지를 함께 가질 수 있는지(Step 종류로 정해지므로 호출한 쪽이 계산한다) — false 면
+ * `shared_pages_not_allowed`. 같은 문서로 넣거나 대상이 이미 가진 페이지면 `page_already_in_target`.
+ */
+export function copyPages(
+  job: ReviewJob,
+  stepId: string | null,
+  fromDocumentId: string,
+  pages: readonly PageRef[],
+  to: MoveTarget,
+  allowShared: boolean,
+): EditResult {
+  if (!allowShared) return fail("shared_pages_not_allowed");
+  return editLayout(job, stepId, documents => {
+    const pick = pickPages(documents, fromDocumentId, pages);
+    if (!pick.ok) return pick;
+    if ("documentId" in to && to.documentId === fromDocumentId) {
+      return fail("page_already_in_target");
+    }
+    const placed = placePages(documents, pick.from, pick.picked, to);
+    if (!placed.ok) return placed;
+    return { ok: true, documents: placed.documents };
   });
 }
 
@@ -869,7 +963,10 @@ function excludedPages(fileGroups: FileGroups): PageRef[] | null {
   }
 }
 
-/** E10: 문서에서 페이지를 빼서 `excluded_pages` 에 넣는다. 원 문서가 비면 지운다. */
+/**
+ * E10: 문서에서 페이지를 빼서 `excluded_pages` 에 넣는다. 원 문서가 비면 지운다. 제외 안 된 다른
+ * 문서도 가진 페이지는 이 문서에서만 빼고 `excluded_pages` 에는 넣지 않는다(다른 문서에 남는다).
+ */
 export function excludePages(
   job: ReviewJob,
   stepId: string | null,
@@ -892,16 +989,31 @@ export function excludePages(
       if (already.has(key)) return fail("already_excluded");
       if (!present.has(key)) return fail("page_not_in_document");
     }
-    const moved = fromPages.filter(page => keys.has(pageKey(page)));
+    const heldElsewhere = new Set<string>();
+    const excludedDocuments = new Set(fileGroups.excluded_documents);
+    documents.forEach((document, index) => {
+      if (index === fromIndex) return;
+      if (excludedDocuments.has(document.document_id)) return;
+      for (const page of pagesOf(document) ?? []) {
+        const key = pageKey(page);
+        if (keys.has(key)) heldElsewhere.add(key);
+      }
+    });
+    const moved = fromPages.filter(
+      page => keys.has(pageKey(page)) && !heldElsewhere.has(pageKey(page)),
+    );
     const remaining = fromPages.filter(page => !keys.has(pageKey(page)));
     const removed = removePages(documents, fromIndex, remaining, fileGroups);
     return {
       ok: true,
       documents: removed.documents,
-      fileGroups: {
-        ...removed.fileGroups,
-        excluded_pages: compressPages(dedupe([...excluded, ...moved])),
-      },
+      fileGroups:
+        moved.length === 0
+          ? removed.fileGroups
+          : {
+              ...removed.fileGroups,
+              excluded_pages: compressPages(dedupe([...excluded, ...moved])),
+            },
     };
   });
 }
@@ -920,7 +1032,8 @@ function dedupe(pages: readonly PageRef[]): PageRef[] {
  * E10 되돌리기: 제외한 페이지를 같은 그룹 문서의 `index`(0-based)에 다시 넣거나,
  * `afterDocumentId` 뒤에 그 페이지들로 새 문서(페이지의 그룹, `to.label`, 없으면
  * 라벨 없음)를 만든다.
- * 새 문서로 만들 때 페이지는 한 그룹에 속해야 한다.
+ * 새 문서로 만들 때 페이지는 한 그룹에 속해야 한다. 대상 문서가 그 페이지를 이미 가졌으면
+ * `page_already_in_target`.
  */
 export function restorePages(
   job: ReviewJob,
@@ -983,6 +1096,10 @@ export function restorePages(
         return fail("group_mismatch");
       }
     }
+    const held = keySet(targetPages);
+    if (restored.some(page => held.has(pageKey(page)))) {
+      return fail("page_already_in_target");
+    }
     const copy = [...documents];
     copy[targetIndex] = withPages(
       target,
@@ -1038,15 +1155,22 @@ function copySources(sourceFiles: readonly SourceRange[]): SourceRange[] {
 
 /**
  * B5: 문서의 `source_files` 를 지정한 범위로 바꾼다(입력 순서 그대로). 이 문서에
- * 없던 페이지는 다른 문서·제외 목록에서 빼 온다. 이미 이 문서에 있던 페이지의
- * 겹침은 그대로 둔다.
+ * 없던 페이지는 다른 문서·제외 목록에서 빼 온다(`overlap` 이 `"share"` 면 다른 문서에는
+ * 그대로 두고 제외 목록에서만 빼 온다). 이미 이 문서에 있던 페이지의 겹침은 그대로 둔다.
+ * `"share"` 는 `allowShared`(그룹의 문서끼리 페이지를 함께 가질 수 있는지, 호출한 쪽이 계산)가
+ * true 일 때만 받고, 아니면 `shared_pages_not_allowed`.
  */
 export function setPageRanges(
   job: ReviewJob,
   stepId: string | null,
   documentId: string,
   sourceFiles: readonly SourceRange[],
+  overlap: PageOverlap = "move",
+  allowShared = false,
 ): EditResult {
+  if (overlap === "share" && !allowShared) {
+    return fail("shared_pages_not_allowed");
+  }
   return editLayout(job, stepId, (documents, fileGroups) => {
     const index = indexOfDocument(documents, documentId);
     if (index < 0) return fail("document_missing");
@@ -1056,7 +1180,13 @@ export function setPageRanges(
     const added = incomingPageKeys(document, sourceFiles);
     const copy = [...documents];
     copy[index] = { ...document, source_files: copySources(sourceFiles) };
-    const taken = takePagesFromOthers(copy, fileGroups, documentId, added);
+    const taken = takePagesFromOthers(
+      copy,
+      fileGroups,
+      documentId,
+      added,
+      overlap,
+    );
     return {
       ok: true,
       documents: taken.documents,
@@ -1068,6 +1198,7 @@ export function setPageRanges(
 /**
  * B7: 그룹 `groupId` 에 지정한 범위로 새 문서를 만들어 `index`(0-based, 끝을 넘으면 끝)에
  * 넣는다. 그 페이지는 다른 문서·제외 목록에서 빼 온다. `index` 는 빼기 전 목록 기준이다.
+ * `overlap`·`allowShared` 는 `setPageRanges` 와 같다.
  */
 export function addDocument(
   job: ReviewJob,
@@ -1077,7 +1208,12 @@ export function addDocument(
   label: string | null,
   sourceFiles: readonly SourceRange[],
   index: number,
+  overlap: PageOverlap = "move",
+  allowShared = false,
 ): EditResult {
+  if (overlap === "share" && !allowShared) {
+    return fail("shared_pages_not_allowed");
+  }
   return editLayout(job, stepId, (documents, fileGroups) => {
     const idProblem = checkNewId(documents, newDocumentId);
     if (idProblem) return fail(idProblem);
@@ -1095,6 +1231,7 @@ export function addDocument(
       fileGroups,
       newDocumentId,
       incomingPageKeys(null, sourceFiles),
+      overlap,
     );
     return {
       ok: true,

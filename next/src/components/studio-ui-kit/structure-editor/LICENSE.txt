@@ -45,6 +45,7 @@ Covered source files (relative to this notice):
 - shared/math.ts
 - shared/menu.ts
 - shared/pairs.ts
+- shared/shared-mark.tsx
 - shared/test-id.ts
 - shared/types.ts
 

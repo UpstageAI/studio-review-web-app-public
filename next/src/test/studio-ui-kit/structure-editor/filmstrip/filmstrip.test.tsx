@@ -330,6 +330,34 @@ describe("Filmstrip — 띠(문서) 메뉴", () => {
   });
 });
 
+describe("Filmstrip — 메뉴 폭", () => {
+  it("띠·썸네일 메뉴는 작은 ⋯ 버튼 폭이 아니라 항목 글자 폭으로 그린다", () => {
+    renderFilmstrip();
+    const stripMenu = openMenu(
+      within(stripSection(2)).getByRole("button", { name: "문서 2 메뉴" }),
+    );
+    expect(stripMenu).toHaveClass("w-max", "max-w-80");
+    fireEvent.keyDown(stripMenu, { key: "Escape" });
+
+    const pageMenu = openMenu(
+      within(stripSection(1)).getByRole("button", { name: "a.pdf p1 메뉴" }),
+    );
+    expect(pageMenu).toHaveClass("w-max", "max-w-80");
+  });
+
+  it("문서 목록 하위 메뉴는 20rem 과 보이는 화면 높이 중 작은 값을 넘지 않고 그 안에서 세로로 스크롤한다", () => {
+    renderFilmstrip();
+    const menu = openMenu(
+      within(stripSection(1)).getByRole("button", { name: "a.pdf p1 메뉴" }),
+    );
+    const sub = openSubMenu(within(menu).getByText("다른 문서로"));
+    expect(sub).toHaveClass(
+      "max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))]",
+      "overflow-y-auto",
+    );
+  });
+});
+
 describe("Filmstrip — 썸네일 메뉴", () => {
   it("펼친 띠는 왼쪽·오른쪽·다른 문서로·제외 4 항목, 끝에서 비활성", () => {
     const { calls } = renderFilmstrip();
@@ -1295,6 +1323,21 @@ describe("Filmstrip — 콜백 ↔ 문구 짝 표", () => {
     "page-earlier": { shown: () => pageMenu("left") },
     "page-later": { shown: () => pageMenu("right") },
     "page-move": { shown: () => pageMenu("move") },
+    "page-copy": {
+      props: {
+        onCopyPage: () => {},
+        labels: {
+          ...labels,
+          copy: {
+            toDocument: "다른 문서에도 넣기",
+            dragHint: "Alt 를 누른 채 끌면 함께 둡니다",
+            dropMove: "옮기기",
+            dropCopy: "함께 두기",
+          },
+        },
+      },
+      shown: () => pageMenu("copy"),
+    },
     "page-exclude": { shown: () => pageMenu("exclude") },
     "split-button": {
       shown: () => screen.queryAllByTestId("fs-split-button").length > 0,

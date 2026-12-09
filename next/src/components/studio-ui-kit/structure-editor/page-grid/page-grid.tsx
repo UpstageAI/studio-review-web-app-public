@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -34,6 +35,7 @@ import type {
 } from "../shared/types";
 import { Cell, UnplacedCell } from "./cell";
 import {
+  copyableSpot,
   dropVerdict,
   expandDrag,
   indexAfterRemovingPages,
@@ -70,6 +72,11 @@ export interface PageGridMultiDragLabels {
   dragCount: (count: number) => string;
   /** 여러 장을 함께 끄는 동안 바닥 상태 줄(예: n => `${n}장을 함께 옮기는 중`) */
   dragging: (count: number) => string;
+  /**
+   * 여러 장을 Alt(Option) 를 누른 채 다른 문서 위로 끄는 동안 바닥 상태 줄(예: n => `${n}장을 다른 문서에도
+   * 넣는 중`). `onCopyPages` 와 함께 넘긴다. 없으면 `dragging` 을 보인다.
+   */
+  copying?: (count: number) => string;
 }
 
 /** 크기 토글 문구. `onSizeChange` 와 함께 넘긴다. */
@@ -125,11 +132,16 @@ export interface PageGridProps
   /** 끌기·메뉴·라벨을 모두 막는다. */
   disabled?: boolean;
   /**
-   * 문서 구성 보기 전용. 편집 콜백(`onReorderPage`·`onMovePage`·`onSplit`·`onMergeInto`·
+   * 한 페이지 = 한 문서. 켜면 `onCopyPage`·`onCopyPages` 가 넘어와도 없는 것으로 다뤄 복사 메뉴·Alt(Option)
+   * 끌기·끌기 안내를 그리지 않는다. 놓을 문서가 이미 가진 페이지의 거부(`duplicate`)는 이 값과 상관없다.
+   */
+  exclusivePages?: boolean;
+  /**
+   * 문서 구성 보기 전용. 편집 콜백(`onReorderPage`·`onMovePage`·`onCopyPage`·`onSplit`·`onMergeInto`·
    * `onReorderDocument`·`onExcludePage`·`onRestorePage`·`onLabelChange`·`onExcludeDocument`·
-   * `onRestoreDocument`·`onRestoreToNewDocument`·`onRequestDocumentPosition`·`onDropPages`)이 넘어와도
-   * 없는 것으로 다뤄 끌기·✂·메뉴 항목·라벨 편집을 그리지 않는다(`disabled` 는 그리고 막는다). 썸네일
-   * 클릭·크기 토글은 그대로 동작한다.
+   * `onRestoreDocument`·`onRestoreToNewDocument`·`onRequestDocumentPosition`·`onDropPages`·
+   * `onCopyPages`)이 넘어와도 없는 것으로 다뤄 끌기·✂·메뉴 항목·라벨 편집을 그리지 않는다(`disabled` 는
+   * 그리고 막는다). 썸네일 클릭·크기 토글은 그대로 동작한다.
    */
   readOnly?: boolean;
   /** 보이는 범위 위·아래에 더 그리는 행 수. 기본 2. */
@@ -150,6 +162,16 @@ export interface PageGridProps
   onDropPages?: (
     pageKeys: readonly string[],
     target: StructureDropSpot,
+  ) => void;
+  /**
+   * 여러 장(2 장 이상)을 Alt(Option) 를 누른 채 다른 문서에 놓았을 때 — 다른 문서에도 넣기(원본 문서에도
+   * 남는다). `pageKeys` 는 문서 순 → 문서 안 순, `target` 은 늘 문서 자리이고 `index` 는 대상 문서 기준
+   * (0-based). `labels.copy` 와 함께 넘기고 `exclusivePages` 가 아닐 때만 쓴다. 끄는 페이지 중 하나라도 놓을
+   * 문서 안에 있으면 Alt 를 눌러도 `onDropPages` 로 옮긴다.
+   */
+  onCopyPages?: (
+    pageKeys: readonly string[],
+    target: Extract<StructureDropSpot, { kind: "pages" }>,
   ) => void;
   /** 셀을 끌기 시작할 때(제외 칸 셀은 `documentId: null`). 선택 밖 셀을 잡았을 때 선택을 비우는 등 밖의 규칙에 쓴다. */
   onPageDragStart?: (documentId: string | null, pageKey: string) => void;
@@ -186,6 +208,9 @@ export interface GroupDocument {
 
 const DEFAULT_OVERSCAN_ROWS = 2;
 const NO_GROUP_DOCUMENTS: readonly GroupDocument[] = [];
+// 생략된 선택 prop 의 기본값. 렌더마다 새 `[]` 를 만들면 행 배치 메모가 스크롤 프레임마다 다시 돈다.
+const NO_LOOSE_PAGES: readonly StructureLoosePage[] = [];
+const NO_BOUNDARIES: readonly number[] = [];
 
 /**
  * drop 자리를 어떻게 보일까: true 받음 · false 거부(사유 문구) · null 표시 없음. 자리가 그대로이거나
@@ -214,13 +239,14 @@ function dropShown(target: DropTarget): boolean | null {
 export function PageGrid({
   documents,
   excluded,
-  unplaced = [],
-  groupBoundariesAfter = [],
+  unplaced = NO_LOOSE_PAGES,
+  groupBoundariesAfter = NO_BOUNDARIES,
   selectedPage = null,
   multiSelected,
   size = "s",
   onSizeChange,
   disabled = false,
+  exclusivePages = false,
   readOnly = false,
   overscanRows = DEFAULT_OVERSCAN_ROWS,
   maxHeight = "60vh",
@@ -231,6 +257,7 @@ export function PageGrid({
   className,
   onReorderPage: onReorderPageProp,
   onMovePage: onMovePageProp,
+  onCopyPage: onCopyPageProp,
   onSplit: onSplitProp,
   onMergeInto: onMergeIntoProp,
   onReorderDocument: onReorderDocumentProp,
@@ -243,6 +270,7 @@ export function PageGrid({
   onRequestDocumentPosition: onRequestDocumentPositionProp,
   onThumbnailClick,
   onDropPages: onDropPagesProp,
+  onCopyPages: onCopyPagesProp,
   onPageDragStart,
   onDragLeave: onDragLeaveProp,
   menuButtonsRef,
@@ -264,10 +292,22 @@ export function PageGrid({
   const onRestoreToNewDocument = edit(onRestoreToNewDocumentProp);
   const onRequestDocumentPosition = edit(onRequestDocumentPositionProp);
   const onDropPages = edit(onDropPagesProp);
-  // 셀을 끌 수 있는가: 문서 셀은 받을 콜백(순서·옮기기·제외·여러 장) 중 하나라도 있을 때, 제외 칸
-  // 셀은 되돌리기가 있을 때.
+  // 복사는 콜백과 문구가 함께 있고 한 페이지 = 한 문서가 아닐 때만 켠다.
+  const copyOn = !exclusivePages && labels.copy !== undefined;
+  const onCopyPage = copyOn ? edit(onCopyPageProp) : undefined;
+  const onCopyPages = copyOn ? edit(onCopyPagesProp) : undefined;
+  // 끌 수 있는 셀의 낭독기용 설명(복사가 켜졌을 때만 그린다).
+  const copyHintId = useId();
+  const copyHint = onCopyPage || onCopyPages ? copyHintId : undefined;
+  // 셀을 끌 수 있는가: 문서 셀은 받을 콜백(순서·옮기기·제외·여러 장·복사) 중 하나라도 있을 때, 제외
+  // 칸 셀은 되돌리기가 있을 때.
   const documentPageDraggable = Boolean(
-    onReorderPage || onMovePage || onExcludePage || onDropPages,
+    onReorderPage ||
+    onMovePage ||
+    onExcludePage ||
+    onDropPages ||
+    onCopyPage ||
+    onCopyPages,
   );
   const loosePageDraggable = Boolean(onRestorePage);
   // 그려진 문서 머리 메뉴 버튼(문서 id → 요소). 머리 행이 언마운트되면 항목을 지운다.
@@ -348,6 +388,7 @@ export function PageGrid({
     () => ({
       onReorderPage,
       onMovePage,
+      onCopyPage,
       onSplit,
       onMergeInto,
       onReorderDocument,
@@ -363,6 +404,7 @@ export function PageGrid({
     [
       onReorderPage,
       onMovePage,
+      onCopyPage,
       onSplit,
       onMergeInto,
       onReorderDocument,
@@ -405,6 +447,8 @@ export function PageGrid({
     multiSelected,
     documents,
     onDropPages,
+    onCopyPage,
+    onCopyPages,
     onPageDragStart,
   });
   useEffect(() => {
@@ -412,6 +456,8 @@ export function PageGrid({
       multiSelected,
       documents,
       onDropPages,
+      onCopyPage,
+      onCopyPages,
       onPageDragStart,
     };
   });
@@ -480,7 +526,11 @@ export function PageGrid({
         const expanded = latest.onDropPages
           ? expandDrag(payload, latest.multiSelected, latest.documents)
           : payload;
-        startDrag(event, expanded);
+        // 문서 페이지는 복사 콜백이 있으면 Alt 끌기로 복사할 수 있다(제외 칸 셀은 아님).
+        const copyable = isMultiDrag(expanded)
+          ? Boolean(latest.onCopyPages)
+          : expanded.documentId !== null && Boolean(latest.onCopyPage);
+        startDrag(event, expanded, copyable);
         const ghost = ghostRef.current;
         if (
           isMultiDrag(expanded) &&
@@ -507,8 +557,13 @@ export function PageGrid({
   const accept = (event: DragEvent<HTMLElement>, spot: StructureDropSpot) => {
     const payload = dragRef.current;
     if (!payload || !isPageGridDrag(event)) return;
+    // Alt(Option) 를 누른 채 다른 문서에 놓으면 복사다(받을 복사 콜백이 있을 때만).
+    const copy =
+      event.altKey &&
+      copyableSpot(payload, spot) &&
+      Boolean(isMultiDrag(payload) ? onCopyPages : onCopyPage);
     // 그 drop 을 받을 콜백이 없으면 자리로 보지 않는다(drop 을 허용하지 않고 표시도 지운다).
-    if (!receiver(payload, spot)) {
+    if (!receiver(payload, spot, copy)) {
       if (targetRef.current !== null) {
         targetRef.current = null;
         setTarget(null);
@@ -518,10 +573,11 @@ export function PageGrid({
     const next: DropTarget = {
       ...spot,
       ...dropVerdict(payload, spot, documents),
+      ...(copy ? { copy } : null),
     };
     if (next.ok) {
       event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
+      event.dataTransfer.dropEffect = copy ? "copy" : "move";
     } else {
       event.dataTransfer.dropEffect = "none";
     }
@@ -532,10 +588,15 @@ export function PageGrid({
   };
 
   /**
-   * drop 을 받을 콜백: 여러 장 → `onDropPages`, 제외 칸 → `onExcludePage`, 제외 칸 셀 → `onRestorePage`,
-   * 같은 문서 → `onReorderPage`, 다른 문서 → `onMovePage`.
+   * drop 을 받을 콜백: 복사 → `onCopyPages`(여러 장)·`onCopyPage`, 여러 장 → `onDropPages`, 제외 칸 →
+   * `onExcludePage`, 제외 칸 셀 → `onRestorePage`, 같은 문서 → `onReorderPage`, 다른 문서 → `onMovePage`.
    */
-  const receiver = (payload: DragPayload, spot: StructureDropSpot) => {
+  const receiver = (
+    payload: DragPayload,
+    spot: StructureDropSpot,
+    copy: boolean,
+  ) => {
+    if (copy) return isMultiDrag(payload) ? onCopyPages : onCopyPage;
     if (isMultiDrag(payload)) return onDropPages;
     if (spot.kind === "excluded") return onExcludePage;
     if (payload.documentId === null) return onRestorePage;
@@ -548,6 +609,23 @@ export function PageGrid({
     dragHandlers.end();
     if (!payload || !at || !at.ok || !isPageGridDrag(event)) return;
     event.preventDefault();
+    if (at.copy && at.kind === "pages") {
+      // 복사는 끄는 페이지가 모두 다른 문서에서 오므로 자리를 다시 셀 필요가 없다.
+      if (isMultiDrag(payload)) {
+        onCopyPages?.(
+          payload.multi.map(page => page.pageKey),
+          { kind: "pages", documentId: at.documentId, index: at.index },
+        );
+      } else if (payload.documentId !== null) {
+        onCopyPage?.(
+          payload.documentId,
+          payload.pageKey,
+          at.documentId,
+          at.index,
+        );
+      }
+      return;
+    }
     if (isMultiDrag(payload)) {
       const pageKeys = payload.multi.map(page => page.pageKey);
       if (at.kind === "excluded") {
@@ -798,6 +876,11 @@ export function PageGrid({
                   ? loosePageDraggable
                   : documentPageDraggable)
               }
+              describedBy={
+                documentId !== null && documentPageDraggable && !inert
+                  ? copyHint
+                  : undefined
+              }
               dragging={
                 draggedKeys
                   ? documentId !== null && draggedKeys.has(page.key)
@@ -834,14 +917,30 @@ export function PageGrid({
     target && !target.ok && dropShown(target) === false
       ? ((target.reason === "locked"
           ? labels.dropRejectedLocked
-          : labels.dropRejected) ?? null)
+          : target.reason === "duplicate"
+            ? labels.dropRejectedDuplicate
+            : labels.dropRejected) ?? null)
       : null;
   const rejected = rejectedText !== null;
   const draggingText =
     drag && isMultiDrag(drag) && labels.multiDrag
-      ? labels.multiDrag.dragging(drag.multi.length)
+      ? target?.copy && labels.multiDrag.copying
+        ? labels.multiDrag.copying(drag.multi.length)
+        : labels.multiDrag.dragging(drag.multi.length)
       : null;
-  const statusShown = rejected || draggingText !== null;
+  // 한 장을 다른 문서 위로 끄는 동안(복사가 켜졌을 때) 옮기기·함께 두기 중 무엇인지 알린다.
+  const modeText =
+    drag &&
+    !isMultiDrag(drag) &&
+    onCopyPage &&
+    labels.copy &&
+    target?.ok &&
+    copyableSpot(drag, target)
+      ? target.copy
+        ? labels.copy.dropCopy
+        : labels.copy.dropMove
+      : null;
+  const statusShown = rejected || draggingText !== null || modeText !== null;
   const ghostCount =
     onDropPages && labels.multiDrag && multiSelected && multiSelected.size >= 2
       ? multiSelected.size
@@ -917,9 +1016,14 @@ export function PageGrid({
               : "sr-only",
           )}
         >
-          {rejectedText ?? draggingText}
+          {rejectedText ?? modeText ?? draggingText}
         </p>
       </div>
+      {copyHint && labels.copy ? (
+        <p id={copyHint} className="sr-only">
+          {labels.copy.dragHint}
+        </p>
+      ) : null}
       {ghostCount > 0 && labels.multiDrag ? (
         // 여러 장 drag 이미지. `setDragImage` 가 그리려면 DOM 에 있어야 해서 화면 밖에 둔다.
         <div

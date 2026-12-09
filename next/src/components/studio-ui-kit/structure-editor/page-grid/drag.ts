@@ -72,8 +72,13 @@ export function expandDrag(
   return multi.length > 1 ? { ...drag, multi } : drag;
 }
 
-export function startDrag(event: DragEventLike, payload: DragPayload): void {
-  startDragWith(event, DRAG_MIME, payload);
+/** drag 를 시작한다. `allowCopy` 면 `effectAllowed` 가 `"copyMove"`(Alt 끌기로 복사할 수 있을 때). */
+export function startDrag(
+  event: DragEventLike,
+  payload: DragPayload,
+  allowCopy = false,
+): void {
+  startDragWith(event, DRAG_MIME, payload, allowCopy);
 }
 
 /** 이 격자에서 시작한 drag 인가(파일·텍스트·다른 컴포넌트의 drop 은 받지 않는다). */
@@ -110,23 +115,34 @@ export function gatherUnchanged(
 
 /**
  * drop 을 받지 않는 사유. `unchanged` 는 자리가 그대로, `group` 은 다른 파일 그룹(또는 그룹이 섞인
- * 선택), `locked` 는 잠겼거나 없는 문서, `excluded` 는 이미 제외된 페이지를 제외 칸에 놓을 때.
+ * 선택), `locked` 는 잠겼거나 없는 문서, `duplicate` 는 다른 곳에서 온 페이지를 문서가 이미 가짐,
+ * `excluded` 는 이미 제외된 페이지를 제외 칸에 놓을 때.
  */
-export type DropRejectReason = "unchanged" | "group" | "locked" | "excluded";
+export type DropRejectReason =
+  | "unchanged"
+  | "group"
+  | "locked"
+  | "duplicate"
+  | "excluded";
 
 /** drop 을 받을 수 있는지. 받지 않으면 사유를 함께 둔다. */
 // prettier-ignore
 export type DropVerdict =
   { ok: true } | { ok: false; reason: DropRejectReason };
 
-/** drop 자리와 판정. 거부면 자리 표시 대신 사유별 문구를 보이거나(`unchanged`·`excluded` 는) 조용히 무시한다. */
-export type DropTarget = StructureDropSpot & DropVerdict;
+/**
+ * drop 자리와 판정. 거부면 자리 표시 대신 사유별 문구를 보이거나(`unchanged`·`excluded` 는) 조용히 무시한다.
+ * `copy` 는 Alt(Option) 를 누른 채 다른 문서에 놓는 복사다(없으면 옮기기).
+ */
+export type DropTarget = StructureDropSpot & DropVerdict & { copy?: boolean };
 
 /** `dropVerdict` 가 보는 문서의 최소 모양. */
 export type DropDocument = {
   documentId: string;
   groupId: string;
   locked?: boolean;
+  /** 이미 가진 페이지(다른 곳에서 온 페이지의 `duplicate` 판정). 없으면 판정하지 않는다. */
+  pages?: readonly { key: string }[];
 };
 
 const ACCEPT: DropVerdict = { ok: true };
@@ -137,8 +153,9 @@ function reject(reason: DropRejectReason): DropVerdict {
 
 /**
  * 끌고 있는 페이지(여러 장이면 전부)를 `spot` 에 놓을 수 있는가와 없으면 그 사유. 문서로는 끄는 페이지가
- * 모두 같은 파일 그룹이고 잠기지 않은 문서에만, 끄는 페이지가 모두 그 문서 안에 있으면 자리가 실제로
- * 바뀔 때만 놓을 수 있다. 제외 칸은 아직 제외가 아닌(문서에 든) 페이지만 받는다. 없는 문서는 받지 않는다.
+ * 모두 같은 파일 그룹이고 잠기지 않은 문서에만, 다른 곳(다른 문서·제외 칸)에서 온 페이지는 문서가 아직
+ * 갖지 않았을 때만, 끄는 페이지가 모두 그 문서 안에 있으면 자리가 실제로 바뀔 때만 놓을 수 있다. 제외
+ * 칸은 아직 제외가 아닌(문서에 든) 페이지만 받는다. 없는 문서는 받지 않는다.
  */
 export function dropVerdict(
   drag: DragPayload,
@@ -151,12 +168,16 @@ export function dropVerdict(
   const document = documents.find(item => item.documentId === spot.documentId);
   const pages: readonly {
     documentId: string | null;
+    pageKey: string;
     groupId: string;
     index: number;
   }[] = isMultiDrag(drag) ? drag.multi : [drag];
   const reason = pageDropRejectReason(
     document,
     pages.map(page => page.groupId),
+    pages
+      .filter(page => page.documentId !== spot.documentId)
+      .map(page => page.pageKey),
   );
   if (reason) return reject(reason);
   if (pages.some(page => page.documentId !== spot.documentId)) return ACCEPT;
@@ -168,6 +189,21 @@ export function dropVerdict(
     : ACCEPT;
 }
 
+/**
+ * Alt(Option) 끌기를 복사로 볼 수 있는 자리인가: 문서 자리이고, 끄는 페이지가 모두 다른 문서(제외 칸
+ * 아님)에서 온다. 끄는 페이지 중 하나라도 그 문서 안에 있으면 Alt 를 무시하고 옮기기로 본다.
+ */
+export function copyableSpot(
+  drag: DragPayload,
+  spot: StructureDropSpot,
+): boolean {
+  if (spot.kind !== "pages") return false;
+  const pages = isMultiDrag(drag) ? drag.multi : [drag];
+  return pages.every(
+    page => page.documentId !== null && page.documentId !== spot.documentId,
+  );
+}
+
 /** `dropVerdict` 의 `ok` 만. */
 export function dropOk(
   drag: DragPayload,
@@ -177,9 +213,9 @@ export function dropOk(
   return dropVerdict(drag, spot, documents).ok;
 }
 
-/** 같은 drop 자리(종류·문서·위치·판정·사유)인가. 같으면 상태를 바꾸지 않아 다시 그리지 않는다. */
+/** 같은 drop 자리(종류·문서·위치·판정·사유·복사)인가. 같으면 상태를 바꾸지 않아 다시 그리지 않는다. */
 export function sameTarget(a: DropTarget, b: DropTarget): boolean {
-  if (a.kind !== b.kind || a.ok !== b.ok) return false;
+  if (a.kind !== b.kind || a.ok !== b.ok || a.copy !== b.copy) return false;
   if (!a.ok && !b.ok && a.reason !== b.reason) return false;
   if (a.kind === "pages" && b.kind === "pages") {
     return a.documentId === b.documentId && a.index === b.index;

@@ -193,6 +193,58 @@ export const INITIAL_STRUCTURE: StructureState = {
   nextId: 6,
 };
 
+/**
+ * 페이지 공유 예(invoices.pdf 한 그룹, Classify 로 나눈 문서처럼 문서끼리 같은 페이지를 함께 가질 수 있다):
+ * Invoice 와 Receipt 가 2 쪽을 함께 가진다. 공유 표식은 저장하지 않고 그릴 때 `markShared` 로 붙인다.
+ */
+export const SHARED_STRUCTURE: StructureState = {
+  documents: [
+    {
+      documentId: "s1",
+      label: "Invoice",
+      groupId: "g1",
+      pages: [page("invoices.pdf", 1), page("invoices.pdf", 2)],
+    },
+    {
+      documentId: "s2",
+      label: "Receipt",
+      groupId: "g1",
+      pages: [page("invoices.pdf", 2), page("invoices.pdf", 3)],
+    },
+    {
+      documentId: "s3",
+      label: "Memo",
+      groupId: "g1",
+      pages: [page("invoices.pdf", 4)],
+    },
+  ],
+  excluded: [],
+  nextId: 4,
+};
+
+/** 제외 안 된 문서 둘 이상이 가진 페이지에 `shared` 를 붙인다(그 밖의 페이지는 그대로). */
+export function markShared(
+  documents: readonly StructureDocument[],
+): StructureDocument[] {
+  const holders = new Map<string, number>();
+  for (const document of documents) {
+    if (document.excluded) continue;
+    for (const p of document.pages) {
+      holders.set(p.key, (holders.get(p.key) ?? 0) + 1);
+    }
+  }
+  return documents.map(document =>
+    document.pages.some(p => (holders.get(p.key) ?? 0) > 1)
+      ? {
+          ...document,
+          pages: document.pages.map(p =>
+            (holders.get(p.key) ?? 0) > 1 ? { ...p, shared: true } : p,
+          ),
+        }
+      : document,
+  );
+}
+
 /** 파일 그룹이 바뀌는 문서 위치(그 문서 뒤에 경계). */
 export function groupBoundaries(
   documents: readonly StructureDocument[],
@@ -256,6 +308,29 @@ function takePage(
   };
 }
 
+/** `documentId` 문서가 `pageKey` 페이지를 이미 가졌는가. */
+function holds(state: StructureState, documentId: string, pageKey: string) {
+  return (
+    state.documents
+      .find(d => d.documentId === documentId)
+      ?.pages.some(p => p.key === pageKey) ?? false
+  );
+}
+
+/** `documentId` 말고 제외 안 된 다른 문서가 `pageKey` 페이지를 가졌는가. */
+function heldElsewhere(
+  state: StructureState,
+  documentId: string,
+  pageKey: string,
+) {
+  return state.documents.some(
+    d =>
+      d.documentId !== documentId &&
+      !d.excluded &&
+      d.pages.some(p => p.key === pageKey),
+  );
+}
+
 function looseToPage({
   key,
   fileRef,
@@ -299,6 +374,8 @@ export const structureEdits = {
     toDocumentId: string,
     toIndex: number,
   ): StructureState {
+    // 한 문서는 같은 페이지를 두 번 갖지 않는다(대상이 이미 가진 페이지는 옮기지 않는다).
+    if (holds(state, toDocumentId, pageKey)) return state;
     const { state: without, page: moved } = takePage(
       state,
       fromDocumentId,
@@ -311,6 +388,24 @@ export const structureEdits = {
         pages: insertAt(d.pages, toIndex, moved),
       })),
     );
+  },
+
+  /** 다른 문서에도 넣기: 원본 문서에 남기고 대상 문서의 `toIndex` 에도 넣는다. */
+  copyPage(
+    state: StructureState,
+    fromDocumentId: string,
+    pageKey: string,
+    toDocumentId: string,
+    toIndex: number,
+  ): StructureState {
+    const copied = state.documents
+      .find(d => d.documentId === fromDocumentId)
+      ?.pages.find(p => p.key === pageKey);
+    if (!copied || holds(state, toDocumentId, pageKey)) return state;
+    return updateDocument(state, toDocumentId, d => ({
+      ...d,
+      pages: insertAt(d.pages, toIndex, copied),
+    }));
   },
 
   split(
@@ -349,7 +444,11 @@ export const structureEdits = {
     if (!from || fromDocumentId === intoDocumentId) return state;
     const merged = updateDocument(state, intoDocumentId, d => ({
       ...d,
-      pages: [...d.pages, ...from.pages],
+      // 같은 페이지를 함께 가진 두 문서를 합치면 그 페이지는 한 번만 남긴다.
+      pages: [
+        ...d.pages,
+        ...from.pages.filter(p => !d.pages.some(q => q.key === p.key)),
+      ],
     }));
     return {
       ...merged,
@@ -384,6 +483,8 @@ export const structureEdits = {
       pageKey,
     );
     if (!document || !removed) return state;
+    // 다른 문서도 가진 페이지는 이 문서에서만 뺀다(제외 자리로 보내지 않는다).
+    if (heldElsewhere(state, documentId, pageKey)) return dropEmpty(without);
     return dropEmpty({
       ...without,
       excluded: [
@@ -400,7 +501,7 @@ export const structureEdits = {
     toIndex: number,
   ): StructureState {
     const loose = state.excluded.find(p => p.key === pageKey);
-    if (!loose) return state;
+    if (!loose || holds(state, toDocumentId, pageKey)) return state;
     return updateDocument(
       { ...state, excluded: state.excluded.filter(p => p.key !== pageKey) },
       toDocumentId,

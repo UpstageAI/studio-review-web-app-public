@@ -329,6 +329,7 @@ export function StructureToolbar({ trailing }: { trailing?: ReactNode }) {
         targets={targets}
         labelChoices={choices}
         defaultLabel={selected.document.label}
+        allowCopy={actions.sharePages}
         onMove={actions.onMovePages}
       />
     </div>

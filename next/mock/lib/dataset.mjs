@@ -135,8 +135,8 @@ const EXTRA_EXTRACT_STEP_ID = "st_extract_2";
 const EXTRA_EXTRACT_STEP_NAME =
   "Information Extract - 진료비 영수증 세부 항목 추출";
 
-function stepsFor(configId, extraExtractStep) {
-  const steps = {
+function stepsFor(configId, extraExtractStep, classify = true) {
+  const all = {
     st_parse: {
       config_id: configId,
       name: PARSE_STEP_NAME,
@@ -166,6 +166,11 @@ function stepsFor(configId, extraExtractStep) {
       type: "instruct",
     },
   };
+  const steps = classify
+    ? all
+    : Object.fromEntries(
+        Object.entries(all).filter(([stepId]) => stepId !== "st_classify"),
+      );
   if (!extraExtractStep) return steps;
   // 실행 순서(= 탭 순서)대로 첫 Extract 바로 뒤에 둔다.
   const { st_validate, st_instruct, ...head } = steps;
@@ -220,9 +225,31 @@ function normalizeOptions(options) {
   }
   merged.copiedFiles = Boolean(merged.copiedFiles);
   merged.split = Boolean(merged.split);
+  // `classify: false`(Classify Step 없이 Parse 결과를 문서로 묶은 Job — 그룹의 `layout_step_id` 와 보기의
+  // `step_id` 가 `null`, Step 목록·Job 응답에 Classify 가 없고 문서 배치·라벨은 같다)만 키로 남긴다.
+  if (merged.classify === false) merged.classify = false;
+  else delete merged.classify;
   // 꺼져 있으면 키를 두지 않는다 — 옵션을 모르던 때와 출력(`options` 포함) 바이트가 같다.
   if (merged.extraExtractStep) merged.extraExtractStep = true;
   else delete merged.extraExtractStep;
+  if (merged.overlap) merged.overlap = true;
+  else delete merged.overlap;
+  // `overlapJob`(복제 Job 번호 2..jobs)도 주지 않으면 키를 두지 않는다.
+  if (merged.overlapJob === undefined || merged.overlapJob === null) {
+    delete merged.overlapJob;
+  } else {
+    if (!Number.isInteger(merged.overlapJob)) {
+      throw new TypeError("options.overlapJob must be an integer");
+    }
+    if (merged.overlapJob < 2 || merged.overlapJob > merged.jobs) {
+      throw new RangeError("options.overlapJob must be in 2..options.jobs");
+    }
+    if (merged.classify === false) {
+      throw new RangeError(
+        "options.overlapJob needs a Classify Job (not with classify: false)",
+      );
+    }
+  }
   return merged;
 }
 
@@ -245,8 +272,11 @@ function filePageCounts(files, pages) {
  * index 10 에는 60 쪽 긴 문서를 둔다(남은 페이지가 모자라면 생략). 마지막 문서는 남은 페이지만큼.
  * `boundaries`(오름차순 병합 페이지 번호)는 문서가 시작해야 하는 쪽 — 그 앞에서 문서를 끊는다(파일
  * 그룹 경계). 잘려 60 쪽이 못 된 긴 문서 자리는 보통 문서로 둔다.
+ * `overlap` 이면 자른 뒤 짝수 index 문서와 다음 문서의 경계에서, 다음 문서의 첫 쪽을 앞 문서 끝에도
+ * 넣는다([1,2]·[2,3] 꼴 — Classify 가 한 장을 두 문서에 함께 넣은 결과). 그룹 경계와 긴 문서는 건드리지
+ * 않고 난수를 더 쓰지 않으므로 겹침이 없는 페이지 배치는 `overlap` 이 꺼졌을 때와 같다.
  */
-function splitDocuments(rng, total, boundaries = []) {
+function splitDocuments(rng, total, boundaries = [], overlap = false) {
   const ranges = [];
   let next = 1;
   let longIndex = null;
@@ -275,6 +305,13 @@ function splitDocuments(rng, total, boundaries = []) {
     if (isLong && length === LONG_DOCUMENT_PAGES) longIndex = ranges.length;
     ranges.push({ first: next, last: next + length - 1 });
     next += length;
+  }
+  if (overlap) {
+    for (let index = 0; index + 1 < ranges.length; index += 2) {
+      const following = ranges[index + 1];
+      if (index === longIndex || boundaries.includes(following.first)) continue;
+      ranges[index].last = following.first;
+    }
   }
   return { ranges, longIndex };
 }
@@ -754,6 +791,12 @@ function instructItem(doc, extract, headingElement, totalLeaf, issueLeaf) {
  *
  * `options.extraExtractStep`(기본 꺼짐)을 켜면 같은 타입의 두 번째 Extract Step `st_extract_2` 와 문서마다
  * 그 결과 `occ_ext2_<n>`(첫 Extract 결과 복사, 이력 없음)를 더한다 — 탭에 긴 Step 이름이 보이는 데이터.
+ * `options.overlap`(기본 꺼짐)을 켜면 Classify 문서 몇 쌍이 경계의 한 쪽을 함께 갖는다(`splitDocuments`).
+ * `documents[]` 의 `last`·`pages` 도 그 쪽을 포함한다.
+ * `options.overlapJob`(복제 Job 번호 2..`jobs`, 기본 없음)을 주면 그 복제 Job 하나만 `overlap` 구조를 갖는다
+ * (Job 1·다른 복제·`documents[]` 는 그대로).
+ * `options.classify: false` 면 Classify Step 없이 Parse 결과를 문서로 묶은 Job 이 된다(보기 `step_id`·그룹
+ * `layout_step_id` 가 `null`, 한 페이지 = 한 문서). 문서 배치·라벨·결과는 Classify 일 때와 같다.
  *
  * 반환: `{ options, ids, steps, documents, longDocumentIndex, totalPages, collection, capabilities,
  * sourceJobRow, sourceJobFiles, reviewDocument, jobResponse, files, extraJobs, history }`. `extraJobs[]` 는 `jobs` 가 2 이상일 때
@@ -767,7 +810,9 @@ export function generateDataset(options = {}) {
   const opts = normalizeOptions(options);
   const rng = createRng(mixSeed(opts.seed, 0x01));
   const ids = { ...MOCK_IDS };
-  const steps = stepsFor(ids.config, opts.extraExtractStep);
+  const classify = opts.classify !== false;
+  const steps = stepsFor(ids.config, opts.extraExtractStep, classify);
+  const layoutStepId = classify ? "st_classify" : null;
   const totalPages = opts.pages;
 
   // 파일 공간(병합 페이지 offset)
@@ -807,7 +852,7 @@ export function generateDataset(options = {}) {
 
   // 문서 배치
   const { ranges, longIndex } = opts.split
-    ? splitDocuments(rng, totalPages, boundaries)
+    ? splitDocuments(rng, totalPages, boundaries, Boolean(opts.overlap))
     : wholeGroupDocuments(totalPages, boundaries);
   const documents = ranges.map((range, index) => {
     const isLong = index === longIndex;
@@ -821,7 +866,7 @@ export function generateDataset(options = {}) {
     };
   });
   const layout = {
-    step_id: "st_classify",
+    step_id: layoutStepId,
     base_version: 0,
     content: {
       documents: documents.map(doc => ({
@@ -920,21 +965,24 @@ export function generateDataset(options = {}) {
   }
 
   // Classify 출력(실행 순서에 들어가 Step 탭 순서가 실제 응답과 같아진다). 화면은 내용을 읽지 않는다.
-  const classifyMessage = message(
-    "res_classify",
-    "st_classify",
-    "document-classify",
-    steps.st_classify.name,
-    documents.map(doc =>
-      outputText(
-        JSON.stringify(doc.label),
-        JSON.stringify({
-          document_id: doc.document_id,
-          page_ranges: [[doc.first, doc.last]],
-        }),
-      ),
-    ),
-  );
+  // Classify 가 없는 Job 이면 출력도 없다.
+  const classifyMessage = classify
+    ? message(
+        "res_classify",
+        "st_classify",
+        "document-classify",
+        steps.st_classify.name,
+        documents.map(doc =>
+          outputText(
+            JSON.stringify(doc.label),
+            JSON.stringify({
+              document_id: doc.document_id,
+              page_ranges: [[doc.first, doc.last]],
+            }),
+          ),
+        ),
+      )
+    : null;
 
   // Parse 요소(병합 페이지)
   const elements = parseElements(
@@ -992,7 +1040,7 @@ export function generateDataset(options = {}) {
     created_at: CREATED_AT,
     output: [
       parseMessage,
-      classifyMessage,
+      ...(classifyMessage ? [classifyMessage] : []),
       ...extractMessages,
       ...extraExtractMessages,
       ...validateMessages,
@@ -1019,7 +1067,7 @@ export function generateDataset(options = {}) {
               num_pages: file.num_pages,
               input_index: file.input_index,
             })),
-            layout_step_id: "st_classify",
+            layout_step_id: layoutStepId,
           })),
           excluded_pages: [],
           excluded_documents: [],
@@ -1138,11 +1186,32 @@ export function generateDataset(options = {}) {
   };
 
   const base = { sourceJobRow, sourceJobFiles, reviewDocument, jobResponse };
+  // `overlapJob` 번째 복제 Job 만 겹침(`overlap`) 구조로 만든다. 같은 옵션에 `overlap` 을 켠 Job 1 을 따로
+  // 생성해 복제한다 — 겹침은 난수를 더 쓰지 않아 파일·Parse 요소는 Job 1 과 같다.
+  const overlapBase =
+    opts.overlapJob === undefined
+      ? null
+      : (() => {
+          const sharedOptions = { ...opts, overlap: true, jobs: 1, history: 0 };
+          delete sharedOptions.overlapJob;
+          const shared = generateDataset(sharedOptions);
+          return {
+            sourceJobRow: shared.sourceJobRow,
+            sourceJobFiles: shared.sourceJobFiles,
+            reviewDocument: shared.reviewDocument,
+            jobResponse: shared.jobResponse,
+          };
+        })();
   // 짝수 번째 Job(`job_mock_0002`·`0004`…)은 이전 Config 로 돈 것으로 둬 "latest Config 만" 토글이
   // mock 에서도 행을 거르게 한다.
   const extraJobs = Array.from({ length: opts.jobs - 1 }, (_, i) => {
     const n = i + 2;
-    const job = cloneJob(base, ids.job, jobIdAt(n), (i + 1) * 3600);
+    const job = cloneJob(
+      n === opts.overlapJob ? overlapBase : base,
+      ids.job,
+      jobIdAt(n),
+      (i + 1) * 3600,
+    );
     if (n % 2 === 0) {
       job.sourceJobRow.config = {
         id: `${ids.config}_prev`,
@@ -1202,7 +1271,7 @@ function seedHistory(
   const job = reviewDocument.jobs[0];
   const count = documents.length;
   const resultById = id => job.output.find(item => item.id === id);
-  const layout = job.output.find(item => item.step_id === "st_classify");
+  const layout = job.output.find(item => item.content?.documents);
   const labelOf = new Map(
     layout.content.documents.map(doc => [doc.document_id, doc.label]),
   );

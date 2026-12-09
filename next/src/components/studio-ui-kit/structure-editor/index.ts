@@ -24,6 +24,7 @@ export type {
 export type { PageGridSize } from "./page-grid/rows";
 export type { StructureEditorCallbacks } from "./shared/callbacks";
 export type {
+  StructureCopyLabels,
   StructureDocumentExclusionLabels,
   StructureEditLabelKey,
   StructureEditorLabels,

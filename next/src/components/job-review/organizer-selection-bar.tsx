@@ -13,6 +13,11 @@ export interface OrganizerSelectionBarProps {
   canSplit: boolean;
   error: string | null;
   onMove: () => void;
+  /**
+   * 원본 문서에 남긴 채 다른 문서에도 넣기(대화 상자를 함께 두기로 연다). 문서끼리 페이지를 함께 가질
+   * 수 있는 Job 에서만 넘기고, 없으면 버튼을 그리지 않는다.
+   */
+  onCopy?: () => void;
   onExclude: () => void;
   onNewDocument: () => void;
   onSplit: () => void;
@@ -40,31 +45,47 @@ export function OrganizerSelectionBar({
   canSplit,
   error,
   onMove,
+  onCopy,
   onExclude,
   onNewDocument,
   onSplit,
   onClear,
 }: OrganizerSelectionBarProps) {
   const t = useTranslations("review.organizer.selection");
+  // "다른 문서에도 넣기…" 가 더해지면 버튼이 바 폭을 넘기 쉽다. 그때는 줄을 바꾸지 않고(바 높이가 안내
+  // 줄과 같게 남아 격자가 밀리지 않는다) 조작 버튼에 짧은 글자를 보인다. 접근성 이름과 title 은 긴
+  // 문구라 뜻이 사라지지 않고, 그래도 폭이 모자라면 말줄임한다.
+  const oneLine = onCopy !== undefined;
   const button = (
     label: string,
     testId: string,
     onClick: () => void,
     enabled: boolean,
-  ) => (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      disabled={!enabled}
-      onClick={onClick}
-      // 바가 옅은 회색이라 hover 는 흰 바탕으로 띄운다.
-      className="cursor-pointer hover:bg-background"
-      data-testid={`job-review-organizer-selection-button-${testId}`}
-    >
-      {label}
-    </Button>
-  );
+    shortLabel: string,
+    shrinkable = true,
+  ) => {
+    const shrink = oneLine && shrinkable;
+    // 짧은 글자가 긴 문구와 다를 때만 접근성 이름·title 에 긴 문구를 둔다.
+    const full =
+      oneLine && (shrink || shortLabel !== label) ? label : undefined;
+    const text = oneLine ? shortLabel : label;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={!enabled}
+        onClick={onClick}
+        title={full}
+        aria-label={full}
+        // 바가 옅은 회색이라 hover 는 흰 바탕으로 띄운다.
+        className={`cursor-pointer hover:bg-background${shrink ? " min-w-0 shrink" : ""}`}
+        data-testid={`job-review-organizer-selection-button-${testId}`}
+      >
+        {shrink ? <span className="truncate">{text}</span> : text}
+      </Button>
+    );
+  };
 
   if (count === 0) {
     return (
@@ -84,35 +105,64 @@ export function OrganizerSelectionBar({
       <div
         role="toolbar"
         aria-label={t("label")}
-        className={`${BAR_SLOT} flex-wrap gap-1 rounded-md bg-muted px-2 py-1`}
+        className={`${BAR_SLOT} ${oneLine ? "flex-nowrap" : "flex-wrap"} gap-1 rounded-md bg-muted px-2 py-1`}
         data-testid="job-review-organizer-selection"
       >
         <span
           aria-live="polite"
-          className="mr-1 font-medium tabular-nums"
+          className={`mr-1 font-medium tabular-nums${oneLine ? " shrink-0 whitespace-nowrap" : ""}`}
           data-testid="job-review-organizer-selection-count"
         >
-          {t("count", { count })}
+          {oneLine ? t("short.count", { count }) : t("count", { count })}
         </span>
-        {button(t("move"), "move", onMove, !disabled && !mixedGroups)}
-        {button(t("exclude"), "exclude", onExclude, !disabled)}
+        {button(
+          t("move"),
+          "move",
+          onMove,
+          !disabled && !mixedGroups,
+          t("short.move"),
+        )}
+        {onCopy
+          ? button(
+              t("copy"),
+              "copy",
+              onCopy,
+              !disabled && !mixedGroups,
+              t("short.copy"),
+            )
+          : null}
+        {button(
+          t("exclude"),
+          "exclude",
+          onExclude,
+          !disabled,
+          t("short.exclude"),
+        )}
         {button(
           t("newDocument"),
           "new-document",
           onNewDocument,
           !disabled && !mixedGroups,
+          t("short.newDocument"),
         )}
-        {button(t("split"), "split", onSplit, !disabled && canSplit)}
+        {button(
+          t("split"),
+          "split",
+          onSplit,
+          !disabled && canSplit,
+          t("short.split"),
+        )}
         {mixedGroups ? (
           <span
-            className="ml-1 text-muted-foreground"
+            className={`ml-1 text-muted-foreground${oneLine ? " min-w-0 truncate" : ""}`}
+            title={oneLine ? t("mixedGroups") : undefined}
             data-testid="job-review-organizer-selection-mixed"
           >
             {t("mixedGroups")}
           </span>
         ) : null}
-        <span className="ml-auto">
-          {button(t("clear"), "clear", onClear, true)}
+        <span className={oneLine ? "ml-auto shrink-0" : "ml-auto"}>
+          {button(t("clear"), "clear", onClear, true, t("short.clear"), false)}
         </span>
       </div>
       {error ? (

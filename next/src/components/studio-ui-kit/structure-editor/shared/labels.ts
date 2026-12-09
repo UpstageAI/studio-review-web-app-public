@@ -14,6 +14,20 @@ export interface StructureDocumentExclusionLabels {
 }
 
 /**
+ * 다른 문서에도 넣기(복사) 문구. `onCopyPage`(페이지 격자의 여러 장은 `onCopyPages`)와 함께 넘긴다.
+ */
+export interface StructureCopyLabels {
+  /** 썸네일(셀) 메뉴 "다른 문서에도 넣기" 하위 메뉴 */
+  toDocument: string;
+  /** 끌 수 있는 썸네일(셀)의 낭독기용 설명(예: "Alt(Option) 를 누른 채 끌면 다른 문서에도 넣습니다") */
+  dragHint: string;
+  /** 다른 문서 위로 끄는 동안 상태 줄 "옮기기" */
+  dropMove: string;
+  /** Alt(Option) 를 누른 채 다른 문서 위로 끄는 동안 상태 줄 "함께 두기" */
+  dropCopy: string;
+}
+
+/**
  * 필름스트립·페이지 격자가 함께 쓰는 문구. view 전용 문구(필름스트립의 ✂ 뒤에서 나누기·띠 끌기·이웃
  * 보기, 페이지 격자의 앞에서 나누기·여러 장 끌기·크기 토글)는 각 view 의 labels 타입에 있다. 기능 하나에만
  * 쓰는 문구는 선택 묶음이고, 그 기능을 켜는 콜백과 함께 넘긴다(묶음이 없으면 콜백이 있어도 그 기능을
@@ -79,10 +93,16 @@ export interface StructureEditorLabels {
   missing: string;
   /** 겹친 페이지 설명 */
   overlap: string;
+  /** 공유 페이지(`StructurePage.shared`) 설명. 표식의 이름·title 에 쓴다. 없으면 표식만 그린다. */
+  shared?: string;
+  /** 다른 문서에도 넣기 문구. 없으면 `onCopyPage` 가 있어도 복사 메뉴·Alt 끌기·끌기 안내가 없다. */
+  copy?: StructureCopyLabels;
   /** 다른 그룹으로 drop 하려 할 때 */
   dropRejected: string;
   /** 잠긴 문서에 drop 하려 할 때 */
   dropRejectedLocked: string;
+  /** 놓을 문서가 그 페이지를 이미 가졌을 때. 없으면 문구 없이 거부한다. */
+  dropRejectedDuplicate?: string;
   /** 파일 그룹 경계 구분선 이름 */
   groupBoundary: string;
 }

@@ -36,6 +36,7 @@ export const SAVE_ERROR_CODES = [
   "duplicate_review_file",
   "page_out_of_range",
   "duplicate_review_page",
+  "identical_review_pages",
   "page_overlap",
   "page_missing",
   "label_not_in_config",
